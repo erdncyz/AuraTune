@@ -14,8 +14,12 @@ final class AuthViewModel: ObservableObject {
     @Published var password: String = ""
     @Published var confirmPassword: String = ""
     @Published var isLoading: Bool = false
-    @Published var errorMessage: String?
-    @Published var infoMessage: String?
+    @Published private var errorKey: String?
+    @Published private var infoKey: String?
+
+    /// Worded when they are shown, so they follow the app language.
+    var errorMessage: String? { errorKey.map(localized) }
+    var infoMessage: String? { infoKey.map(localized) }
 
     var canSubmit: Bool {
         let hasCredentials = !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -32,12 +36,16 @@ final class AuthViewModel: ObservableObject {
         }
     }
 
+    func clearMessages() {
+        errorKey = nil
+        infoKey = nil
+    }
+
     func submit() async {
-        errorMessage = nil
-        infoMessage = nil
+        clearMessages()
 
         guard canSubmit else {
-            errorMessage = localized("auth.error.invalidInput")
+            errorKey = "auth.error.invalidInput"
             return
         }
 
@@ -57,17 +65,16 @@ final class AuthViewModel: ObservableObject {
             }
             clearSecrets()
         } catch {
-            errorMessage = firebaseFriendlyError(error)
+            errorKey = Self.messageKey(for: error)
         }
     }
 
     func sendPasswordReset() async {
-        errorMessage = nil
-        infoMessage = nil
+        clearMessages()
 
         let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanEmail.isEmpty else {
-            errorMessage = localized("auth.error.resetEmailRequired")
+            errorKey = "auth.error.resetEmailRequired"
             return
         }
 
@@ -76,9 +83,9 @@ final class AuthViewModel: ObservableObject {
 
         do {
             try await FirebaseManager.shared.sendPasswordReset(email: cleanEmail)
-            infoMessage = localized("auth.info.resetSent")
+            infoKey = "auth.info.resetSent"
         } catch {
-            errorMessage = firebaseFriendlyError(error)
+            errorKey = Self.messageKey(for: error)
         }
     }
 
@@ -91,36 +98,47 @@ final class AuthViewModel: ObservableObject {
         LanguageManager.shared.localized(key)
     }
 
-    private func firebaseFriendlyError(_ error: Error) -> String {
-        guard let authError = error as NSError? else {
-            return localized("auth.error.unexpected")
+    /// The app's own wording for what Firebase reports, which is always in English.
+    static func messageKey(for error: Error) -> String {
+        switch error as? FirebaseManagerError {
+        case .offline: return "auth.error.network"
+        case .unauthenticated: return "auth.error.reauthRequired"
+        case nil: break
         }
 
+        let authError = error as NSError
         if isSimulatorKeychainError(authError) {
-            return localized("auth.error.simulatorKeychain")
+            return "auth.error.simulatorKeychain"
         }
 
         switch authError.code {
+        case 17004:
+            // Newer projects do not say whether the e-mail or the password was wrong.
+            return "auth.error.invalidCredential"
+        case 17005:
+            return "auth.error.userDisabled"
+        case 17010:
+            return "auth.error.tooManyRequests"
         case 17008:
-            return localized("auth.error.invalidEmail")
+            return "auth.error.invalidEmail"
         case 17009:
-            return localized("auth.error.wrongPassword")
+            return "auth.error.wrongPassword"
         case 17011:
-            return localized("auth.error.userNotFound")
+            return "auth.error.userNotFound"
         case 17007:
-            return localized("auth.error.emailInUse")
+            return "auth.error.emailInUse"
         case 17026:
-            return localized("auth.error.weakPassword")
+            return "auth.error.weakPassword"
         case 17020:
-            return localized("auth.error.network")
+            return "auth.error.network"
         case 17014:
-            return localized("auth.error.reauthRequired")
+            return "auth.error.reauthRequired"
         default:
-            return authError.localizedDescription
+            return "auth.error.unexpected"
         }
     }
 
-    private func isSimulatorKeychainError(_ error: NSError) -> Bool {
+    private static func isSimulatorKeychainError(_ error: NSError) -> Bool {
         if error.domain == NSOSStatusErrorDomain && error.code == -34018 {
             return true
         }

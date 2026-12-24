@@ -1,35 +1,106 @@
 import Foundation
 import SwiftUI
 import Combine
+import FirebaseAuth
 
 struct Mood: Identifiable, Equatable {
-    let id = UUID()
     let nameKey: String   // localization key
     let nameTr: String
     let nameEn: String
-    let emoji: String
-    let color: Color
+
+    var id: String { nameKey }
 }
 
 extension Mood {
     static let all: [Mood] = [
-        Mood(nameKey: "mood_energetic",  nameTr: "Enerjik",   nameEn: "Energetic",   emoji: "⚡️", color: Color(hex: "C44F35")),
-        Mood(nameKey: "mood_calm",       nameTr: "Sakin",     nameEn: "Calm",        emoji: "🌊", color: Color(hex: "2F7773")),
-        Mood(nameKey: "mood_focused",    nameTr: "Odaklı",    nameEn: "Focused",     emoji: "🎯", color: Color(hex: "4E5D78")),
-        Mood(nameKey: "mood_happy",      nameTr: "Mutlu",     nameEn: "Happy",       emoji: "😊", color: Color(hex: "B98725")),
-        Mood(nameKey: "mood_sad",        nameTr: "Hüzünlü",   nameEn: "Melancholic", emoji: "🌧", color: Color(hex: "66717E")),
-        Mood(nameKey: "mood_romantic",   nameTr: "Romantik",  nameEn: "Romantic",    emoji: "🌹", color: Color(hex: "A94752")),
-        Mood(nameKey: "mood_motivated",  nameTr: "Motive",    nameEn: "Motivated",   emoji: "🚀", color: Color(hex: "3E7654")),
-        Mood(nameKey: "mood_nostalgic",  nameTr: "Nostaljik", nameEn: "Nostalgic",   emoji: "🎞️", color: Color(hex: "9A654A")),
+        Mood(nameKey: "mood_energetic", nameTr: "Enerjik", nameEn: "Energetic"),
+        Mood(nameKey: "mood_calm", nameTr: "Sakin", nameEn: "Calm"),
+        Mood(nameKey: "mood_focused", nameTr: "Odaklı", nameEn: "Focused"),
+        Mood(nameKey: "mood_happy", nameTr: "Mutlu", nameEn: "Happy"),
+        Mood(nameKey: "mood_sad", nameTr: "Hüzünlü", nameEn: "Melancholic"),
+        Mood(nameKey: "mood_romantic", nameTr: "Romantik", nameEn: "Romantic"),
+        Mood(nameKey: "mood_motivated", nameTr: "Motive", nameEn: "Motivated"),
+        Mood(nameKey: "mood_nostalgic", nameTr: "Nostaljik", nameEn: "Nostalgic")
     ]
+}
+
+extension Mood {
+    static func named(_ key: String) -> Mood? {
+        all.first { $0.nameKey == key }
+    }
+
+    func name(isEnglish: Bool) -> String {
+        isEnglish ? nameEn : nameTr
+    }
+
+    /// The SF Symbol that stands for the mood.
+    var symbol: String {
+        switch nameKey {
+        case "mood_energetic": return "bolt.fill"
+        case "mood_calm": return "leaf.fill"
+        case "mood_focused": return "scope"
+        case "mood_happy": return "sun.max.fill"
+        case "mood_sad": return "cloud.rain.fill"
+        case "mood_romantic": return "heart.fill"
+        case "mood_motivated": return "figure.run"
+        case "mood_nostalgic": return "recordingtape"
+        default: return "music.note"
+        }
+    }
+
+    /// The aura the mood is painted with.
+    var palette: AuraPalette {
+        switch nameKey {
+        case "mood_energetic": return .ember
+        case "mood_calm": return .ocean
+        case "mood_focused": return .slate
+        case "mood_happy": return .golden
+        case "mood_sad": return .midnight
+        case "mood_romantic": return .rose
+        case "mood_motivated": return .forest
+        case "mood_nostalgic": return .copper
+        default: return .sunrise
+        }
+    }
+
+    /// A short line that says what the mood sounds like.
+    func tagline(isEnglish: Bool) -> String {
+        switch nameKey {
+        case "mood_energetic": return isEnglish ? "Turn the tempo up" : "Tempoyu yükselt"
+        case "mood_calm": return isEnglish ? "Take a slow breath" : "Derin bir nefes al"
+        case "mood_focused": return isEnglish ? "Tune the world out" : "Dünyayı sustur"
+        case "mood_happy": return isEnglish ? "Sunshine on repeat" : "Güneş gibi parla"
+        case "mood_sad": return isEnglish ? "Sit with the feeling" : "Duygunla kal"
+        case "mood_romantic": return isEnglish ? "Follow your heart" : "Kalbini dinle"
+        case "mood_motivated": return isEnglish ? "Chase the goal" : "Hedefe kilitlen"
+        case "mood_nostalgic": return isEnglish ? "Back to the good days" : "Eski güzel günler"
+        default: return ""
+        }
+    }
 }
 
 @MainActor
 class DiscoverViewModel: ObservableObject {
     @Published var selectedMood: Mood? = nil
-    @Published var suggestion: SongSuggestion? = nil
-    @Published var isLoading = false
-    @Published var errorMessage: String? = nil
+    @Published private(set) var suggestion: SongSuggestion? = nil
+    /// The mood `suggestion` was found for; it stays put if the selection changes.
+    @Published private(set) var suggestionMood: Mood? = nil
+    @Published private(set) var isLoading = false
+    @Published private var searchError: Error? = nil
+
+    /// Worded when it is shown, so it follows the app language.
+    var errorMessage: String? {
+        searchError.map {
+            RecommendationEngine.userMessage(
+                for: $0,
+                isEnglish: LanguageManager.shared.currentLanguage == "en"
+            )
+        }
+    }
+
+    /// Counts the searches, so the answer of one that a newer search has
+    /// overtaken is dropped.
+    private var latestSearch = 0
 
     private func debugLog(_ message: String) {
         #if DEBUG
@@ -37,93 +108,55 @@ class DiscoverViewModel: ObservableObject {
         #endif
     }
 
-    private func enrichedSuggestionWithAIMessage(
-        from suggestion: SongSuggestion,
-        interfaceLanguage: String,
-        mood: String
-    ) async -> SongSuggestion {
-        let responseLanguage = interfaceLanguage == "en" ? "English" : "Turkish"
-        let message = await GeminiService.shared.generateSongCommentary(
-            title: suggestion.title,
-            artist: suggestion.artist,
-            responseLanguage: responseLanguage,
-            mood: mood
-        )
-
-        return SongSuggestion(title: suggestion.title, artist: suggestion.artist, message: message)
+    func clearResult() {
+        suggestion = nil
+        searchError = nil
     }
 
+    /// Looks for a song for `mood`. A search that is still running gives way:
+    /// cancel its task before starting a new one.
     func fetchSuggestion(
+        for mood: Mood,
         genres: [String],
-        platform: String,
         interfaceLanguage: String,
-        songLanguagePreference: SongLanguagePreference
+        songLanguagePreference: SongLanguagePreference,
+        platform: MusicPlatform
     ) async {
-        guard let mood = selectedMood else { return }
+        latestSearch += 1
+        let search = latestSearch
+        let account = FirebaseManager.shared.currentUser?.uid
         isLoading = true
-        suggestion = nil
-        errorMessage = nil
+        clearResult()
 
-        let moodLabel = interfaceLanguage == "en" ? mood.nameEn : mood.nameTr
-
-        // Only add the mood name matching the song language preference to avoid polluting search queries
-        let moodGenres: [String]
-        switch songLanguagePreference {
-        case .turkish:
-            moodGenres = [mood.nameTr]
-        case .english:
-            moodGenres = [mood.nameEn]
-        case .random:
-            moodGenres = [mood.nameEn, mood.nameTr]
-        }
-        let sourceGenres = Array(Set(genres + moodGenres))
-        debugLog("Starting discover suggestion. platform=\(platform), mood=\(moodLabel), langPref=\(songLanguagePreference.rawValue), genres=\(sourceGenres.count)")
+        debugLog("Starting discover suggestion. mood=\(mood.nameEn), langPref=\(songLanguagePreference.rawValue), genres=\(genres.count)")
 
         do {
-            let result: SongSuggestion
-
-            if platform == "Spotify" || platform == "YouTube Music" {
-                do {
-                    result = try await SpotifyService.shared.getDailySuggestion(
-                        genres: sourceGenres,
-                        songLanguagePreference: songLanguagePreference,
-                        interfaceLanguage: interfaceLanguage,
-                        excluding: HistoryManager.shared.history.map(\ .song)
-                    )
-                    debugLog("Discover suggestion selected from spotify (for \(platform)): \(result.stableKey)")
-                } catch {
-                    debugLog("Spotify failed (\(error.localizedDescription)), falling back to AI for discover")
-                    result = try await GeminiService.shared.getSongSuggestionForMood(
-                        mood: moodLabel,
-                        genres: sourceGenres,
-                        responseLanguage: interfaceLanguage == "en" ? "English" : "Turkish",
-                        songLanguagePreference: songLanguagePreference
-                    )
-                    debugLog("Discover suggestion selected from gemini (spotify fallback): \(result.stableKey)")
-                }
-            } else {
-                result = try await GeminiService.shared.getSongSuggestionForMood(
-                    mood: moodLabel,
-                    genres: sourceGenres,
-                    responseLanguage: interfaceLanguage == "en" ? "English" : "Turkish",
-                    songLanguagePreference: songLanguagePreference
-                )
-                debugLog("Discover suggestion selected from gemini primary: \(result.stableKey)")
-            }
-
-            let finalSuggestion = await enrichedSuggestionWithAIMessage(
-                from: result,
+            let result = try await RecommendationEngine.shared.discoverSuggestion(
+                genres: genres,
+                mood: mood,
                 interfaceLanguage: interfaceLanguage,
-                mood: moodLabel
+                songLanguagePreference: songLanguagePreference,
+                platform: platform,
+                excluding: HistoryManager.shared.history.map(\.song)
             )
+            guard search == latestSearch, !Task.isCancelled else { return }
+            debugLog("Discover suggestion selected: \(result.stableKey)")
 
-            self.suggestion = finalSuggestion
-            HistoryManager.shared.addEntry(finalSuggestion, source: "discover")
+            // A short wait for the cover lets the song arrive with its own
+            // colours instead of changing them a moment after it appears.
+            await ArtworkService.shared.warmUp(result, upTo: 1.2)
+            guard search == latestSearch, !Task.isCancelled else { return }
+
+            // Somebody else may have signed in meanwhile; the song is not theirs.
+            if account == FirebaseManager.shared.currentUser?.uid {
+                suggestionMood = mood
+                suggestion = result
+                HistoryManager.shared.addEntry(result, source: "discover")
+            }
         } catch {
+            guard search == latestSearch, !Task.isCancelled else { return }
             debugLog("Discover suggestion failed entirely. error=\(error.localizedDescription)")
-            self.errorMessage = interfaceLanguage == "en"
-                ? "Could not get suggestion: \(error.localizedDescription)"
-                : "Öneri alınamadı: \(error.localizedDescription)"
+            searchError = error
         }
         isLoading = false
     }

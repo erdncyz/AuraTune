@@ -1,7 +1,12 @@
 import Foundation
 
-final class SpotifyService {
+/// Spotify's catalogue: finds songs to recommend and where a song opens.
+final class SpotifyService: SongCatalogue {
     static let shared = SpotifyService()
+
+    let name = "Spotify"
+    let exploresGenres = true
+    let songsPerArtistToChooseFrom = 3
 
     private func debugLog(_ message: String) {
         #if DEBUG
@@ -46,419 +51,216 @@ final class SpotifyService {
 
         struct Track: Decodable {
             struct Artist: Decodable {
+                let id: String?
                 let name: String
 
                 enum CodingKeys: String, CodingKey {
+                    case id
                     case name
                 }
 
                 init(from decoder: Decoder) throws {
                     let container = try decoder.container(keyedBy: CodingKeys.self)
+                    id = try container.decodeIfPresent(String.self, forKey: .id)
                     name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
                 }
             }
 
+            struct Album: Decodable {
+                let name: String?
+            }
+
+            let id: String?
             let name: String
             let artists: [Artist]
+            let album: Album?
             let explicit: Bool
-            let popularity: Int
 
             enum CodingKeys: String, CodingKey {
+                case id
                 case name
                 case artists
+                case album
                 case explicit
-                case popularity
             }
 
             init(from decoder: Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
+                id = try container.decodeIfPresent(String.self, forKey: .id)
                 name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
                 artists = try container.decodeIfPresent([Artist].self, forKey: .artists) ?? []
+                album = try container.decodeIfPresent(Album.self, forKey: .album)
                 explicit = try container.decodeIfPresent(Bool.self, forKey: .explicit) ?? false
-                popularity = try container.decodeIfPresent(Int.self, forKey: .popularity) ?? 0
             }
         }
 
         let tracks: TrackContainer
     }
 
-    enum SpotifyError: LocalizedError {
-        case missingCredentials
-        case unauthorized
-        case badResponse
-        case noCandidates
-        case rateLimited
-
-        var errorDescription: String? {
-            switch self {
-            case .missingCredentials:
-                return "Spotify credentials are missing."
-            case .unauthorized:
-                return "Spotify authorization failed."
-            case .badResponse:
-                return "Spotify API returned an invalid response."
-            case .noCandidates:
-                return "Spotify could not find enough song candidates."
-            case .rateLimited:
-                return "Spotify rate limit exceeded."
-            }
-        }
-    }
-
     private var cachedToken: AccessToken?
+    private let requestTimeout: TimeInterval = 10
+    /// Until when Spotify is left alone after it did not answer or asked for a pause.
+    private var silentUntil = Date.distantPast
+    /// The most results the search returns at once.
+    private let pageSize = 10
 
     private init() {}
 
-    func getDailySuggestion(
-        genres: [String],
-        songLanguagePreference: SongLanguagePreference,
-        interfaceLanguage: String,
-        excluding: [SongSuggestion]
-    ) async throws -> SongSuggestion {
-        debugLog("Daily suggestion requested. genres=\(genres.count), langPref=\(songLanguagePreference.rawValue), excluding=\(excluding.count)")
-        let candidates = try await fetchCandidates(
-            genres: genres,
-            songLanguagePreference: songLanguagePreference,
-            excluding: excluding,
-            targetCount: 25
-        )
+    // MARK: - Finding songs
 
-        debugLog("Daily suggestion candidates ready: count=\(candidates.count)")
-
-        guard let picked = pickQualityCandidate(from: candidates) else {
-            throw SpotifyError.noCandidates
-        }
-        let pickedTrack = picked.track
-
-        debugLog("Daily suggestion picked: \(pickedTrack.name) | \(artistDisplay(from: pickedTrack.artists))")
-
-        return SongSuggestion(
-            title: pickedTrack.name,
-            artist: artistDisplay(from: pickedTrack.artists),
-            message: dailyMessage(interfaceLanguage: interfaceLanguage)
-        )
+    /// Gets the access token once, so searches that run side by side share it.
+    func prepare() async throws {
+        _ = try await accessToken()
     }
 
-    func getDailyMix(
-        genres: [String],
-        songLanguagePreference: SongLanguagePreference,
-        interfaceLanguage: String,
-        excluding: [SongSuggestion],
-        count: Int
-    ) async throws -> [SongSuggestion] {
-        debugLog("Daily mix requested. count=\(count), genres=\(genres.count), excluding=\(excluding.count)")
-        let candidates = try await fetchCandidates(
-            genres: genres,
-            songLanguagePreference: songLanguagePreference,
-            excluding: excluding,
-            targetCount: max(count * 8, 30)
-        )
-
-        debugLog("Daily mix candidates ready: count=\(candidates.count)")
-
-        let selected = selectDiverseCandidates(from: candidates, count: count)
-        guard selected.count == count else {
-            throw SpotifyError.noCandidates
-        }
-
-        debugLog("Daily mix selected successfully: count=\(selected.count)")
-
-        return selected.map {
-            SongSuggestion(
-                title: $0.track.name,
-                artist: artistDisplay(from: $0.track.artists),
-                message: mixMessage(interfaceLanguage: interfaceLanguage)
+    func tracks(for search: CatalogueSearch) async throws -> [CatalogueTrack] {
+        switch search.subject {
+        case .artist(let artist):
+            // The search also answers with names that only contain the artist's.
+            let wanted = SongFilter.words(artist)
+            let results = try await self.search(
+                "artist:\"\(artist)\"",
+                market: Locale.current.region?.identifier,
+                page: search.page
             )
+            return withoutNamesakes(results.compactMap { track in
+                track.artists.prefix(2)
+                    .first { SongFilter.words($0.name) == wanted }
+                    .map { catalogueTrack(track, artistID: $0.id) }
+            })
+
+        case .genre(let genre):
+            let year = Calendar(identifier: .gregorian).component(.year, from: Date())
+            return try await self.search(
+                "genre:\"\(genre)\" year:1965-\(year)",
+                market: "US",
+                page: search.page
+            )
+            .map { catalogueTrack($0) }
         }
     }
 
-    func resolveTrackURI(title: String, artist: String) async -> String? {
+    private func catalogueTrack(_ track: SearchResponse.Track, artistID: String? = nil) -> CatalogueTrack {
+        CatalogueTrack(
+            title: track.name,
+            artists: track.artists.map(\.name),
+            artistID: artistID,
+            album: track.album?.name,
+            isExplicit: track.explicit,
+            details: SongDetails(spotifyID: track.id)
+        )
+    }
+
+    // MARK: - Single songs
+
+    /// Spotify's ID of the song, or nil when it does not have the song.
+    func trackID(title: String, artist: String) async throws -> String? {
+        try await matchingTrack(title: title, artist: artist)?.id
+    }
+
+    func hasSong(title: String, artist: String) async -> Bool? {
         do {
-            let token = try await accessToken()
-            let query = "track:\"\(title)\" artist:\"\(artist)\""
-
-            let strict = try await performSearchRequest(
-                query: query,
-                market: nil,
-                token: token,
-                limit: nil,
-                offset: nil
-            )
-
-            if strict.statusCode == 200, let uri = extractTrackURI(from: strict.data) {
-                debugLog("Resolved track URI (strict): \(uri)")
-                return uri
-            }
-
-            let relaxed = try await performSearchRequest(
-                query: "\(title) \(artist)",
-                market: nil,
-                token: token,
-                limit: nil,
-                offset: nil
-            )
-
-            if relaxed.statusCode == 200, let uri = extractTrackURI(from: relaxed.data) {
-                debugLog("Resolved track URI (relaxed): \(uri)")
-                return uri
-            }
-
-            debugLog("Could not resolve track URI for title=\(title), artist=\(artist)")
-            return nil
+            return try await matchingTrack(title: title, artist: artist) != nil
         } catch {
-            debugLog("Track URI resolve failed. error=\(error.localizedDescription)")
+            debugLog("Looking up a song failed. error=\(error.localizedDescription)")
             return nil
         }
     }
 
-    /// Returns nil when Spotify cannot be reached, avoiding false rejection on network failures.
-    func validateTrack(title: String, artist: String) async -> Bool? {
-        do {
-            let token = try await accessToken()
-            var receivedValidResponse = false
-            let strict = try await performSearchRequest(
-                query: "track:\"\(title)\" artist:\"\(artist)\"",
-                market: nil,
-                token: token,
-                limit: nil,
-                offset: nil
-            )
+    /// Searches for the exact names first and for the bare words after that.
+    private func matchingTrack(title: String, artist: String) async throws -> SearchResponse.Track? {
+        let plainTitle = SongMatch.searchTitle(title)
+        let queries = [
+            "track:\"\(plainTitle)\" artist:\"\(SongFilter.leadArtist(artist))\"",
+            "\(plainTitle) \(artist)"
+        ]
 
-            if strict.statusCode == 200,
-               let isMatch = responseContainsMatchingTrack(
-                   strict.data,
-                   title: title,
-                   artist: artist
-               ) {
-                receivedValidResponse = true
-                if isMatch { return true }
-            }
-
-            let relaxed = try await performSearchRequest(
-                query: "\(title) \(artist)",
-                market: nil,
-                token: token,
-                limit: nil,
-                offset: nil
-            )
-
-            if relaxed.statusCode == 200,
-               let isMatch = responseContainsMatchingTrack(
-                   relaxed.data,
-                   title: title,
-                   artist: artist
-               ) {
-                receivedValidResponse = true
-                if isMatch { return true }
-            }
-
-            return receivedValidResponse ? false : nil
-        } catch {
-            debugLog("Track validation unavailable. error=\(error.localizedDescription)")
-            return nil
+        for query in queries {
+            let tracks = try await search(query, market: Locale.current.region?.identifier, page: 0)
+            if let match = Self.bestMatch(in: tracks, title: title, artist: artist) { return match }
         }
+        debugLog("No match for title=\(title), artist=\(artist)")
+        return nil
     }
 
-    private struct MarketTrack {
-        let track: SearchResponse.Track
-        let market: String
+    private static func bestMatch(
+        in tracks: [SearchResponse.Track],
+        title: String,
+        artist: String
+    ) -> SearchResponse.Track? {
+        let wantedTitle = SongMatch.searchTitle(title)
+        let wantedArtists = SongMatch.artistNames(artist)
+
+        let fitting = tracks.filter { track in
+            SongMatch.grade(SongMatch.searchTitle(track.name), wantedTitle) == .exact
+                && track.artists.contains { SongMatch.grade($0.name, anyOf: wantedArtists) != .none }
+        }
+        return fitting.first { SongMatch.isSameVersion($0.name, title) } ?? fitting.first
     }
 
-    private func fetchCandidates(
-        genres: [String],
-        songLanguagePreference: SongLanguagePreference,
-        excluding: [SongSuggestion],
-        targetCount: Int
-    ) async throws -> [MarketTrack] {
-        debugLog("Fetching candidates from Spotify API. targetCount=\(targetCount)")
+    // MARK: - Requests
+
+    /// Searches one market. Spotify does not serve every region, so where it
+    /// does not, the search covers all of them.
+    private func search(_ query: String, market: String?, page: Int) async throws -> [SearchResponse.Track] {
         let token = try await accessToken()
-        let excludedKeys = Set(excluding.map(\ .stableKey))
-        let queries = buildQueries(from: genres, songLanguagePreference: songLanguagePreference)
-        debugLog("Search plan. queries=\(queries.count)")
+        let offset = page * pageSize
 
-        var uniqueTracks: [MarketTrack] = []
-        var seenKeys = Set<String>()
+        var result = try await performSearchRequest(query: query, market: market, token: token, offset: offset)
+        if result.statusCode == 400, market != nil {
+            result = try await performSearchRequest(query: query, market: nil, token: token, offset: offset)
+        }
 
-        let maxTracksPerQuery = 10
-
-        for (index, entry) in queries.enumerated() {
-            if index > 0 {
-                try? await Task.sleep(nanoseconds: 200_000_000) // 200ms between queries
-            }
-            debugLog("Search query=\(entry.query), market=\(entry.market)")
-            let tracks: [SearchResponse.Track]
+        switch result.statusCode {
+        case 200:
             do {
-                tracks = try await searchTracks(
-                    query: entry.query,
-                    market: entry.market,
-                    token: token
-                )
-            } catch SpotifyError.rateLimited {
-                debugLog("Rate limited, aborting remaining queries")
-                throw SpotifyError.rateLimited
+                return try JSONDecoder().decode(SearchResponse.self, from: result.data).tracks.items
             } catch {
-                debugLog("Search query failed and skipped. query=\(entry.query), error=\(error.localizedDescription)")
-                continue
+                debugLog("Track decode failed. error=\(error.localizedDescription), body=\(errorBodySnippet(from: result.data))")
+                throw CatalogueError.badResponse
             }
-            debugLog("Search result count=\(tracks.count) for query=\(entry.query)")
-
-            var addedForQuery = 0
-            for track in tracks where !track.explicit {
-                guard !track.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-                guard track.artists.contains(where: { !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { continue }
-                guard isQualityTrackTitle(track.name) else { continue }
-                let stableKey = SongSuggestion(title: track.name, artist: artistDisplay(from: track.artists), message: "").stableKey
-                if excludedKeys.contains(stableKey) { continue }
-                if !seenKeys.insert(stableKey).inserted { continue }
-                uniqueTracks.append(MarketTrack(track: track, market: entry.market))
-                addedForQuery += 1
-                if addedForQuery >= maxTracksPerQuery { break }
-            }
-
-            if uniqueTracks.count >= targetCount {
-                break
-            }
+        case 401:
+            cachedToken = nil
+            throw CatalogueError.unauthorized
+        case 429:
+            throw CatalogueError.rateLimited
+        default:
+            debugLog("Search status=\(result.statusCode), body=\(errorBodySnippet(from: result.data))")
+            throw CatalogueError.badResponse
         }
-
-        debugLog("Unique candidate count after filtering=\(uniqueTracks.count)")
-
-        return uniqueTracks.sorted { $0.track.popularity > $1.track.popularity }
-    }
-
-    private func buildQueries(from genres: [String], songLanguagePreference: SongLanguagePreference) -> [(query: String, market: String)] {
-        let cleanedGenres = genres
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let shuffled = cleanedGenres.shuffled()
-
-        var queries: [(query: String, market: String)] = []
-
-        switch songLanguagePreference {
-        case .turkish:
-            for genre in shuffled {
-                let lowered = genre.lowercased()
-                if lowered.contains("türk") || lowered.contains("turkish") {
-                    queries.append((genre, "TR"))
-                } else {
-                    queries.append(("türkçe \(genre)", "TR"))
-                }
-            }
-            queries.append(("yeni türkçe şarkılar", "TR"))
-
-        case .english:
-            for genre in shuffled {
-                queries.append(("\(genre) music", "US"))
-            }
-            queries.append(("new english music", "US"))
-
-        case .random:
-            for (index, genre) in shuffled.enumerated() {
-                if index % 2 == 0 {
-                    let lowered = genre.lowercased()
-                    if lowered.contains("türk") || lowered.contains("turkish") {
-                        queries.append((genre, "TR"))
-                    } else {
-                        queries.append(("türkçe \(genre)", "TR"))
-                    }
-                } else {
-                    queries.append(("\(genre) music", "US"))
-                }
-            }
-            queries.append(("yeni türkçe şarkılar", "TR"))
-            queries.append(("new english music", "US"))
-        }
-
-        return orderedUniqueQueries(queries)
-    }
-
-    private func pickQualityCandidate(from candidates: [MarketTrack]) -> MarketTrack? {
-        let qualified = candidates.filter { $0.track.popularity >= 20 }
-        let source = qualified.isEmpty ? candidates : qualified
-        let pool = Array(source.prefix(14))
-        guard !pool.isEmpty else { return nil }
-
-        let totalWeight = pool.reduce(0) { $0 + max(10, $1.track.popularity) }
-        var ticket = Int.random(in: 0..<totalWeight)
-        for candidate in pool {
-            ticket -= max(10, candidate.track.popularity)
-            if ticket < 0 { return candidate }
-        }
-        return pool.first
-    }
-
-    private func selectDiverseCandidates(from candidates: [MarketTrack], count: Int) -> [MarketTrack] {
-        let qualified = candidates.filter { $0.track.popularity >= 15 }
-        let source = qualified.count >= count ? qualified : candidates
-        let pool = Array(source.prefix(max(count * 5, 20))).shuffled()
-        var selected: [MarketTrack] = []
-        var artists = Set<String>()
-
-        for candidate in pool {
-            let artistKey = candidate.track.artists.first?.name.lowercased() ?? ""
-            guard artists.insert(artistKey).inserted else { continue }
-            selected.append(candidate)
-            if selected.count == count { return selected }
-        }
-
-        var selectedKeys = Set(selected.map(stableKey))
-        for candidate in pool where selectedKeys.insert(stableKey(candidate)).inserted {
-            selected.append(candidate)
-            if selected.count == count { break }
-        }
-        return selected
-    }
-
-    private func stableKey(_ candidate: MarketTrack) -> String {
-        SongSuggestion(
-            title: candidate.track.name,
-            artist: artistDisplay(from: candidate.track.artists),
-            message: ""
-        ).stableKey
-    }
-
-    private func isQualityTrackTitle(_ title: String) -> Bool {
-        let normalized = title.lowercased()
-        let blockedTerms = ["karaoke", "tribute to", "made famous by", "sound alike"]
-        return !blockedTerms.contains(where: normalized.contains)
-    }
-
-    private func orderedUniqueQueries(_ values: [(query: String, market: String)]) -> [(query: String, market: String)] {
-        var seen = Set<String>()
-        return values.filter { seen.insert($0.query.lowercased()).inserted }
     }
 
     private func accessToken() async throws -> String {
         if let cachedToken, cachedToken.isValid {
-            debugLog("Using cached access token")
             return cachedToken.value
         }
 
         let clientID = Secrets.spotifyClientID.trimmingCharacters(in: .whitespacesAndNewlines)
         let clientSecret = Secrets.spotifyClientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clientID.isEmpty, !clientSecret.isEmpty else {
-            throw SpotifyError.missingCredentials
+            throw CatalogueError.missingCredentials
         }
 
         guard let url = URL(string: "https://accounts.spotify.com/api/token") else {
             throw URLError(.badURL)
         }
 
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, timeoutInterval: requestTimeout)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
 
         let credentials = "\(clientID):\(clientSecret)"
         guard let credentialData = credentials.data(using: .utf8) else {
-            throw SpotifyError.unauthorized
+            throw CatalogueError.unauthorized
         }
         request.setValue("Basic \(credentialData.base64EncodedString())", forHTTPHeaderField: "Authorization")
         request.httpBody = "grant_type=client_credentials".data(using: .utf8)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await send(request)
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard statusCode == 200 else {
             debugLog("Access token request failed with status=\(statusCode)")
-            throw SpotifyError.unauthorized
+            throw CatalogueError.unauthorized
         }
 
         let decoded = try JSONDecoder().decode(TokenResponse.self, from: data)
@@ -471,237 +273,58 @@ final class SpotifyService {
         return token.value
     }
 
-    private func searchTracks(
-        query: String,
-        market: String,
-        token: String
-    ) async throws -> [SearchResponse.Track] {
-        let effectiveMarket: String? = market.isEmpty ? nil : market
-
-        debugLog("Trying strict search. query=\(query), market=\(market.isEmpty ? "global" : market)")
-        let initialResult = try await performSearchRequest(
-            query: query,
-            market: effectiveMarket,
-            token: token,
-            limit: nil,
-            offset: nil
-        )
-
-        if initialResult.statusCode == 429 {
-            debugLog("Rate limited (429) on query=\(query), failing fast for AI fallback")
-            throw SpotifyError.rateLimited
-        }
-
-        if initialResult.statusCode == 200 {
-            if let items = decodeTracks(from: initialResult.data, context: "strict") {
-                return items
-            }
-            debugLog("Strict search returned 200 but payload was not decodable, continuing with fallback attempts")
-        }
-
-        debugLog("Search failed with status=\(initialResult.statusCode), query=\(query), body=\(errorBodySnippet(from: initialResult.data))")
-
-        debugLog("Retrying without market. query=\(query)")
-        let noMarketResult = try await performSearchRequest(
-            query: query,
-            market: nil,
-            token: token,
-            limit: nil,
-            offset: nil
-        )
-
-        if noMarketResult.statusCode == 429 {
-            debugLog("Rate limited (429) on no-market retry, failing fast for AI fallback")
-            throw SpotifyError.rateLimited
-        }
-
-        if noMarketResult.statusCode == 200, let items = decodeTracks(from: noMarketResult.data, context: "no-market") {
-            return items
-        }
-
-        debugLog("No-market retry failed. status=\(noMarketResult.statusCode), query=\(query), body=\(errorBodySnippet(from: noMarketResult.data))")
-
-        let relaxedQuery = relaxedQuery(from: query)
-        debugLog("Retrying with relaxed query and no market. query=\(relaxedQuery)")
-
-        let relaxedResult = try await performSearchRequest(
-            query: relaxedQuery,
-            market: nil,
-            token: token,
-            limit: nil,
-            offset: nil
-        )
-
-        if relaxedResult.statusCode == 429 {
-            debugLog("Rate limited (429) on relaxed retry, failing fast for AI fallback")
-            throw SpotifyError.rateLimited
-        }
-
-        if relaxedResult.statusCode == 200, let items = decodeTracks(from: relaxedResult.data, context: "relaxed") {
-            return items
-        }
-
-        debugLog("Relaxed search failed. status=\(relaxedResult.statusCode), query=\(relaxedQuery), body=\(errorBodySnippet(from: relaxedResult.data))")
-
-        throw SpotifyError.badResponse
-    }
-
     private func performSearchRequest(
         query: String,
         market: String?,
         token: String,
-        limit: Int?,
-        offset: Int?
-    ) async throws -> (statusCode: Int, data: Data, response: HTTPURLResponse?) {
+        offset: Int
+    ) async throws -> (statusCode: Int, data: Data) {
         var components = URLComponents(string: "https://api.spotify.com/v1/search")
         var queryItems = [
             URLQueryItem(name: "q", value: query),
-            URLQueryItem(name: "type", value: "track")
+            URLQueryItem(name: "type", value: "track"),
+            URLQueryItem(name: "limit", value: "\(pageSize)"),
+            URLQueryItem(name: "offset", value: "\(offset)")
         ]
-
-        if let limit {
-            queryItems.append(URLQueryItem(name: "limit", value: "\(limit)"))
-        }
-
-        if let offset {
-            queryItems.append(URLQueryItem(name: "offset", value: "\(offset)"))
-        }
-
         if let market, !market.isEmpty {
             queryItems.append(URLQueryItem(name: "market", value: market))
         }
         components?.queryItems = queryItems
+        // A bare plus reads as a space: "Florence + The Machine".
+        let encodedQuery = components?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        components?.percentEncodedQuery = encodedQuery
 
         guard let url = components?.url else {
             throw URLError(.badURL)
         }
 
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, timeoutInterval: requestTimeout)
         request.httpMethod = "GET"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let httpResponse = response as? HTTPURLResponse
-        let statusCode = httpResponse?.statusCode ?? -1
-        return (statusCode: statusCode, data: data, response: httpResponse)
+        let (data, response) = try await send(request)
+        return (statusCode: (response as? HTTPURLResponse)?.statusCode ?? -1, data: data)
     }
 
-    private func decodeTracks(from data: Data, context: String) -> [SearchResponse.Track]? {
+    /// Waits for a silent Spotify only once. Waiting again for every search
+    /// would use up the time the other sources need.
+    private func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        guard Date() >= silentUntil else { throw CatalogueError.unreachable }
         do {
-            return try JSONDecoder().decode(SearchResponse.self, from: data).tracks.items
-        } catch {
-            debugLog("Track decode failed in \(context). error=\(error.localizedDescription), body=\(errorBodySnippet(from: data))")
-            return nil
-        }
-    }
-
-    private func extractTrackURI(from data: Data) -> String? {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let tracks = json["tracks"] as? [String: Any],
-              let items = tracks["items"] as? [[String: Any]] else {
-            return nil
-        }
-
-        for item in items {
-            if let uri = item["uri"] as? String, uri.hasPrefix("spotify:track:") {
-                return uri
+            let (data, response) = try await URLSession.shared.data(for: request)
+            if let answer = response as? HTTPURLResponse, answer.statusCode == 429 {
+                let pause = answer.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init) ?? 30
+                silentUntil = Date().addingTimeInterval(min(max(pause, 1), 300))
             }
+            return (data, response)
+        } catch let error as URLError where error.code == .timedOut {
+            silentUntil = Date().addingTimeInterval(60)
+            throw CatalogueError.unreachable
         }
-
-        return nil
-    }
-
-    private func responseContainsMatchingTrack(
-        _ data: Data,
-        title: String,
-        artist: String
-    ) -> Bool? {
-        guard let tracks = decodeTracks(from: data, context: "validation") else { return nil }
-        let expectedTitle = normalizedTitleForMatch(title)
-        let expectedArtists = normalizedArtistsForMatch(artist)
-        guard !expectedTitle.isEmpty, !expectedArtists.isEmpty else { return false }
-
-        return tracks.prefix(10).contains { track in
-            guard normalizedTitleForMatch(track.name) == expectedTitle else { return false }
-            return track.artists.contains { candidate in
-                expectedArtists.contains(normalizedMatchText(candidate.name))
-            }
-        }
-    }
-
-    private func normalizedTitleForMatch(_ value: String) -> String {
-        var title = value.replacingOccurrences(
-            of: "\\s*[\\(\\[].*?[\\)\\]]",
-            with: "",
-            options: .regularExpression
-        )
-        let lowered = title.lowercased()
-        let removableSuffixes = [" - remaster", " - radio edit", " - live", " - acoustic"]
-        if let suffix = removableSuffixes.first(where: lowered.contains),
-           let range = lowered.range(of: suffix) {
-            title = String(title[..<range.lowerBound])
-        }
-        return normalizedMatchText(title)
-    }
-
-    private func normalizedArtistsForMatch(_ value: String) -> Set<String> {
-        let separated = value.replacingOccurrences(
-            of: "(?i)\\s+(feat\\.?|ft\\.?|featuring|with)\\s+",
-            with: ",",
-            options: .regularExpression
-        )
-        var candidates = Set([normalizedMatchText(value), normalizedMatchText(separated)])
-        for part in separated.split(whereSeparator: { $0 == "," || $0 == "&" }) {
-            candidates.insert(normalizedMatchText(String(part)))
-        }
-        return candidates.filter { $0.count >= 3 }
-    }
-
-    private func normalizedMatchText(_ value: String) -> String {
-        value
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
-            .lowercased()
-            .components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .joined()
-    }
-
-    private func relaxedQuery(from query: String) -> String {
-        query
-            .replacingOccurrences(of: "genre:\"", with: "")
-            .replacingOccurrences(of: "\"", with: "")
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func errorBodySnippet(from data: Data) -> String {
         let raw = String(data: data, encoding: .utf8) ?? "<non-utf8-body>"
         return String(raw.prefix(240))
-    }
-
-    private func market(for songLanguagePreference: SongLanguagePreference) -> String {
-        switch songLanguagePreference {
-        case .turkish:
-            return "TR"
-        case .english:
-            return "US"
-        case .random:
-            return "TR"
-        }
-    }
-
-    private func artistDisplay(from artists: [SearchResponse.Track.Artist]) -> String {
-        artists.prefix(2).map(\ .name).joined(separator: ", ")
-    }
-
-    private func dailyMessage(interfaceLanguage: String) -> String {
-        interfaceLanguage == "en"
-            ? "Fresh pick from Spotify's catalog for today."
-            : "Bugün senin için Spotify kataloğundan yeni bir seçim yaptım."
-    }
-
-    private func mixMessage(interfaceLanguage: String) -> String {
-        interfaceLanguage == "en"
-            ? "Built from Spotify with a fresh vibe."
-            : "Spotify kataloğundan çeşitli bir Daily Mix hazırladım."
     }
 }

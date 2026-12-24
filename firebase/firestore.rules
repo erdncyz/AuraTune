@@ -1,0 +1,145 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /profiles/{userId} {
+      allow read, write: if request.auth.uid == userId;
+    }
+
+    // Su ve ilaç hatırlatıcıları: herkes yalnızca kendi kaydına erişir.
+    match /user_states/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Şarkı cümleleri: giriş yapan herkes tek tek okur, kimse yazamaz.
+    // Yükleme betiği yönetici anahtarı kullanır, bu kurala takılmaz.
+    match /song_notes/{noteId} {
+      allow get: if request.auth != null;
+      allow list, write: if false;
+    }
+
+    // ---- Friends. Tested by firebase/rules.test.mjs ----
+
+    function me() { return request.auth.uid; }
+    function signedIn() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+    function pair(a, b) { return a < b ? a + '_' + b : b + '_' + a; }
+    function friends(a, b) {
+      return exists(/databases/$(database)/documents/friendships/$(pair(a, b)))
+        && get(/databases/$(database)/documents/friendships/$(pair(a, b))).data.status == 'accepted';
+    }
+    function blocked(by, who) {
+      return exists(/databases/$(database)/documents/blocks/$(by + '_' + who));
+    }
+
+    // One document per taken username; it and the card always change together.
+    match /usernames/{name} {
+      allow get: if signedIn();
+      allow create: if signedIn()
+        && name.matches('^[a-z0-9_]{3,20}$')
+        && request.resource.data.keys().hasOnly(['uid'])
+        && request.resource.data.uid == me()
+        && getAfter(/databases/$(database)/documents/social/$(me())).data.username == name;
+      allow delete: if signedIn() && resource.data.uid == me()
+        && (!existsAfter(/databases/$(database)/documents/social/$(me()))
+          || getAfter(/databases/$(database)/documents/social/$(me())).data.username != name);
+    }
+
+    // The card others see when they look a username up.
+    match /social/{userId} {
+      allow get: if signedIn() && (userId == me() || !blocked(userId, me()));
+      allow create, update: if signedIn() && userId == me()
+        && request.resource.data.keys().hasOnly(['username', 'name', 'emoji'])
+        && (!('emoji' in request.resource.data)
+          || (request.resource.data.emoji is string && request.resource.data.emoji.size() <= 16))
+        && request.resource.data.username is string
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 40
+        && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.username)).data.uid == me();
+      allow delete: if signedIn() && userId == me();
+    }
+
+    // Today's water and liked songs, for accepted friends only.
+    match /shared/{userId} {
+      allow get: if signedIn() && (userId == me() || friends(userId, me()));
+      allow create, update: if signedIn() && userId == me()
+        && request.resource.data.keys().hasOnly(
+          ['showsWater', 'showsLikes', 'glasses', 'goal', 'dayEnds', 'likes', 'updatedAt'])
+        && (!('likes' in request.resource.data) || request.resource.data.likes.size() <= 50);
+      allow delete: if signedIn() && userId == me();
+    }
+
+    match /friendships/{id} {
+      allow read: if signedIn() && me() in resource.data.members;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['members', 'requestedBy', 'status', 'createdAt'])
+        && request.resource.data.members.size() == 2
+        && me() in request.resource.data.members
+        && request.resource.data.members[0] < request.resource.data.members[1]
+        && id == request.resource.data.members[0] + '_' + request.resource.data.members[1]
+        && request.resource.data.requestedBy == me()
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/social/$(request.resource.data.members[0]))
+        && exists(/databases/$(database)/documents/social/$(request.resource.data.members[1]))
+        && !blocked(request.resource.data.members[0], request.resource.data.members[1])
+        && !blocked(request.resource.data.members[1], request.resource.data.members[0]);
+      // Only the person who was asked can accept.
+      allow update: if signedIn()
+        && me() in resource.data.members
+        && resource.data.requestedBy != me()
+        && resource.data.status == 'pending'
+        && request.resource.data.status == 'accepted'
+        && request.resource.data.acceptedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedAt']);
+      allow delete: if signedIn() && me() in resource.data.members;
+    }
+
+    match /blocks/{id} {
+      allow read, delete: if signedIn() && resource.data.blocker == me();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['blocker', 'blocked', 'name', 'createdAt'])
+        && request.resource.data.blocker == me()
+        && request.resource.data.blocked is string
+        && request.resource.data.blocked != me()
+        && id == me() + '_' + request.resource.data.blocked
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 40;
+    }
+
+    // The id carries a 15 minute slot, so the same thing cannot be sent over and over.
+    match /nudges/{id} {
+      allow read, delete: if signedIn()
+        && (resource.data.to == me() || resource.data.from == me());
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['from', 'to', 'kind', 'title', 'artist', 'createdAt'])
+        && request.resource.data.from == me()
+        && request.resource.data.to is string
+        && request.resource.data.to != me()
+        && request.resource.data.createdAt == request.time
+        && id == me() + '_' + request.resource.data.to + '_' + request.resource.data.kind
+          + '_' + string(int(request.time.toMillis() / 900000))
+        && (request.resource.data.kind == 'water'
+          || (request.resource.data.kind == 'song'
+            && request.resource.data.title is string
+            && request.resource.data.title.size() > 0
+            && request.resource.data.title.size() <= 120
+            && request.resource.data.artist is string
+            && request.resource.data.artist.size() <= 120))
+        && friends(me(), request.resource.data.to);
+    }
+
+    // Read in the Firebase console only.
+    match /reports/{id} {
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['reporter', 'reported', 'reason', 'createdAt'])
+        && request.resource.data.reporter == me()
+        && request.resource.data.reported is string
+        && request.resource.data.reason in ['spam', 'harassment', 'name', 'other']
+        && request.resource.data.createdAt == request.time;
+    }
+  }
+}

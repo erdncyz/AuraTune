@@ -77,21 +77,24 @@
 "Anasayfa" = "Anasayfa";
 "Bildirimler" = "Bildirimler";
 
-"auth.welcomeBack" = "Tekrar Hoş Geldin";
+"auth.welcomeBack" = "Tekrar hoş geldin";
+"auth.welcomeNew" = "Aramıza hoş geldin";
 "auth.subtitle" = "Müzik profilini senkron tutmak için giriş yap.";
+"auth.subtitle.register" = "Hesabını oluştur, her gün sana özel bir şarkı gelsin.";
 "auth.mode.login" = "Giriş";
-"auth.mode.register" = "Kayıt Ol";
-"auth.field.name" = "Ad Soyad";
+"auth.mode.register" = "Kayıt ol";
+"auth.field.name" = "Ad soyad";
 "auth.field.email" = "E-posta";
 "auth.field.password" = "Şifre";
-"auth.field.confirmPassword" = "Şifre Tekrar";
+"auth.field.confirmPassword" = "Şifre tekrarı";
 "auth.placeholder.name" = "Örn: Aysu Yılmaz";
 "auth.placeholder.email" = "ornek@mail.com";
 "auth.placeholder.password" = "En az 6 karakter";
+"auth.placeholder.currentPassword" = "Şifren";
 "auth.placeholder.confirmPassword" = "Şifreyi tekrar yaz";
 "auth.forgotPassword" = "Şifremi unuttum";
-"auth.submit.login" = "Giriş Yap";
-"auth.submit.register" = "Hesap Oluştur";
+"auth.submit.login" = "Giriş yap";
+"auth.submit.register" = "Hesap oluştur";
 "auth.social.google" = "Google ile Devam Et";
 "auth.or" = "veya";
 "auth.error.invalidInput" = "Lütfen geçerli bilgiler gir.";
@@ -103,6 +106,9 @@
 "auth.error.unexpected" = "Beklenmeyen bir hata oluştu.";
 "auth.error.invalidEmail" = "E-posta adresi geçersiz.";
 "auth.error.wrongPassword" = "Şifre hatalı.";
+"auth.error.invalidCredential" = "E-posta veya şifre hatalı.";
+"auth.error.tooManyRequests" = "Çok fazla deneme yapıldı. Biraz sonra tekrar dene.";
+"auth.error.userDisabled" = "Bu hesap devre dışı bırakılmış.";
 "auth.error.userNotFound" = "Bu e-posta ile kullanıcı bulunamadı.";
 "auth.error.emailInUse" = "Bu e-posta zaten kullanımda.";
 "auth.error.weakPassword" = "Şifre en az 6 karakter olmalı.";
@@ -110,38 +116,29 @@
 "auth.error.reauthRequired" = "Bu işlem için tekrar giriş yapman gerekiyor.";
 "auth.error.simulatorKeychain" = "Simülatör bu Firebase girişinde güvenli Keychain'e erişemiyor. Simülatörü sıfırlayıp tekrar deneyin veya gerçek cihazda test edin.";
 
-"water.rewards.title" = "Su Ritmi";
-"water.rewards.dropUnit" = "damla";
-"water.rewards.action.drank" = "Kaydedilen bardak";
-"water.rewards.action.skipped" = "Şimdi değil";
-"water.rewards.dailyGoalBonus" = "Günlük hedef tamamlanınca +5 damla";
-"water.rewards.currentStreakFormat" = "Mevcut seri: %d gün";
-"water.rewards.bestStreakFormat" = "En iyi seri: %d gün";
-"water.rewards.toNextLevelFormat" = "Sonraki seviye için %d damla daha kazan";
-"water.rewards.streakBonus" = "Her 7 günlük seride +15 damla";
-"water.rewards.lifetimeFormat" = "Toplam kazanılan: %d damla";
-"water.rewards.levelRule" = "Seviyen toplam kazancına göre ilerler; harcayınca düşmez.";
-
-"water.level.bronze" = "Bronz";
-"water.level.silver" = "Gümüş";
-"water.level.gold" = "Altın";
-"water.level.diamond" = "Elmas";
-
-"water.shop.title" = "Damla Mağazası";
-"water.shop.owned" = "Etkin";
-"water.shop.purchasedFormat" = "Satın alındı: %@";
-"water.shop.effect.snooze" = "Etkin: Bildirimlerde 15 dakika ertele";
-"water.shop.effect.progress" = "Etkin: Bildirimde kalan bardak sayısı";
-"water.shop.effect.streak" = "Etkin: Bir günlük ara seriyi bozmaz";
-
-"water.shop.item.snooze.title" = "Akıllı Erteleme";
-"water.shop.item.snooze.subtitle" = "Su bildirimini 15 dakika ertele";
-"water.shop.item.progress.title" = "Hedef Koçu";
-"water.shop.item.progress.subtitle" = "Bildirimde hedefe kalan bardakları gör";
-"water.shop.item.streak.title" = "Esnek Seri";
-"water.shop.item.streak.subtitle" = "Bir günlük arada serini koru";
-
-"medicine.rewards.title" = "Bugünkü İlaç Takibi";
+"medicine.rewards.title" = "Bugünkü ilaç takibi";
 "medicine.rewards.action.took" = "Aldım";
 "medicine.rewards.action.skipped" = "Atladım";
 "medicine.rewards.caption" = "Bu alan yalnızca kayıt tutar; ilaç kullanım planını değiştirmez.";
+
+/* Genre names from the iTunes catalogue */
+"Turkish" = "Türkçe";
+"Turkish Pop" = "Türkçe Pop";
+"Turkish Rock" = "Türkçe Rock";
+"Turkish Alternative" = "Türkçe Alternatif";
+"Turkish Hip-Hop/Rap" = "Türkçe Rap";
+"Halk" = "Türk Halk Müziği";
+"Sanat" = "Türk Sanat Müziği";
+"Alternative" = "Alternatif";
+"Dance" = "Dans";
+"Vocal" = "Vokal";
+"Vocal Jazz" = "Vokal Caz";
+"Traditional Folk" = "Geleneksel Folk";
+"French Pop" = "Fransız Pop";
+"Easy Listening" = "Hafif Müzik";
+"Singer/Songwriter" = "Şarkıcı / Söz Yazarı";
+"Soundtrack" = "Film Müziği";
+"World" = "Dünya Müziği";
+"Worldwide" = "Dünya Müziği";
+"Holiday" = "Yılbaşı";
+"Children's Music" = "Çocuk Müziği";

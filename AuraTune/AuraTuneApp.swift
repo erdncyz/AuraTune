@@ -7,30 +7,34 @@
 
 import SwiftUI
 import UIKit
+import FirebaseAuth
 import FirebaseCore
+import FirebaseFirestore
 
 @main
 struct AuraTuneApp: App {
+    @UIApplicationDelegateAdaptor(AuraAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var favoritesManager = FavoritesManager.shared
     @StateObject private var historyManager = HistoryManager.shared
     @StateObject private var remindersManager = RemindersManager.shared
+    @AppStorage(AuraAppearance.storageKey) private var appearance = AuraAppearance.system.rawValue
     
     init() {
         // Configure Firebase
         FirebaseApp.configure()
+        #if DEBUG
+        // `-AuraEmulators YES`: test accounts on this Mac instead of the real database.
+        if UserDefaults.standard.bool(forKey: "AuraEmulators") {
+            Auth.auth().useEmulator(withHost: "127.0.0.1", port: 9098)
+            let settings = FirestoreSettings()
+            settings.host = "127.0.0.1:8791"
+            settings.isSSLEnabled = false
+            settings.cacheSettings = MemoryCacheSettings()
+            Firestore.firestore().settings = settings
+        }
+        #endif
         _ = NotificationManager.shared
-        
-        // Keep system tab bars aligned with the app when presented in sheets.
-        let tabAppearance = UITabBarAppearance()
-        tabAppearance.configureWithOpaqueBackground()
-        tabAppearance.backgroundColor = UIColor(red: 0xF5/255.0,
-                            green: 0xF3/255.0,
-                            blue: 0xF0/255.0,
-                                                alpha: 1.0)
-        tabAppearance.shadowColor = UIColor.black.withAlphaComponent(0.08)
-        UITabBar.appearance().standardAppearance = tabAppearance
-        UITabBar.appearance().scrollEdgeAppearance = tabAppearance
     }
     
     var body: some Scene {
@@ -40,10 +44,17 @@ struct AuraTuneApp: App {
                 .environmentObject(favoritesManager)
                 .environmentObject(historyManager)
                 .environmentObject(remindersManager)
-                .preferredColorScheme(.light)
+                .tint(.auraAccent)
+                .onOpenURL { WidgetNavigator.shared.open($0) }
+                .preferredColorScheme(AuraAppearance(rawValue: appearance)?.colorScheme)
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active || phase == .background {
                         remindersManager.refreshAllReminderSchedules()
+                        if phase == .active {
+                            remindersManager.syncWithCloud()
+                            PushService.shared.registerIfAllowed()
+                            Task { await SocialManager.shared.refresh() }
+                        }
                         if let profile = FirebaseManager.shared.userProfile {
                             NotificationManager.shared.ensureDailyMusicNotification(for: profile)
                         }

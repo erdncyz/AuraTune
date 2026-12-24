@@ -10,11 +10,14 @@ extension Notification.Name {
 
 enum FirebaseManagerError: LocalizedError {
     case unauthenticated
+    case offline
 
     var errorDescription: String? {
         switch self {
         case .unauthenticated:
             return "The authentication session is unavailable."
+        case .offline:
+            return "The server could not be reached."
         }
     }
 }
@@ -23,12 +26,25 @@ enum FirebaseManagerError: LocalizedError {
 class FirebaseManager: ObservableObject {
     static let shared = FirebaseManager()
     
+    /// What is known about the signed-in account's profile while `userProfile` is nil.
+    enum ProfileLookup {
+        case loading
+        /// The server has no profile for this account, so it still has to be set up.
+        case missing
+        /// The profile could not be read, but it may well exist.
+        case failed
+    }
+
     @Published var currentUser: FirebaseAuth.User?
     @Published var userProfile: Profile?
+    @Published private(set) var profileLookup: ProfileLookup = .loading
     @Published var isInitialized: Bool = false
     
     private let db = Firestore.firestore()
     private var authListener: AuthStateDidChangeListenerHandle?
+    /// The name typed at registration. Setup opens as soon as the account
+    /// exists, which is before Auth has stored this name.
+    private var registeredName: String?
     
     private init() {}
     
@@ -43,6 +59,9 @@ class FirebaseManager: ObservableObject {
         // Set up auth state listener
         authListener = Auth.auth().addStateDidChangeListener { [weak self] _, user in
             Task { @MainActor in
+                if self?.currentUser?.uid != user?.uid {
+                    self?.profileLookup = .loading
+                }
                 self?.currentUser = user
                 NotificationCenter.default.post(
                     name: .firebaseAuthUserDidChange,
@@ -72,6 +91,7 @@ class FirebaseManager: ObservableObject {
     }
 
     func register(email: String, password: String, displayName: String?) async throws {
+        registeredName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let result = try await Auth.auth().createUser(withEmail: email, password: password)
         if let displayName, !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             try await updateAuthDisplayName(displayName)
@@ -83,6 +103,7 @@ class FirebaseManager: ObservableObject {
     }
 
     func login(email: String, password: String) async throws {
+        registeredName = nil
         let result = try await Auth.auth().signIn(withEmail: email, password: password)
         DispatchQueue.main.async {
             self.currentUser = result.user
@@ -95,10 +116,13 @@ class FirebaseManager: ObservableObject {
             NotificationManager.shared.cancelDailyMusicNotification(
                 forUserID: currentUser?.uid
             )
+            let leaving = Auth.auth().currentUser
             try Auth.auth().signOut()
+            if let leaving { PushService.shared.signOut(leaving) }
             DispatchQueue.main.async {
                 self.currentUser = nil
                 self.userProfile = nil
+                self.profileLookup = .loading
                 NotificationCenter.default.post(
                     name: .firebaseAuthUserDidChange,
                     object: nil,
@@ -129,6 +153,10 @@ class FirebaseManager: ObservableObject {
             return profileName
         }
 
+        if let registeredName, !registeredName.isEmpty {
+            return registeredName
+        }
+
         if let displayName = currentUser?.displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !displayName.isEmpty {
             return displayName
         }
@@ -146,17 +174,48 @@ class FirebaseManager: ObservableObject {
         return nil
     }
 
-    func deleteCurrentAccount() async throws {
-        guard let user = Auth.auth().currentUser else { return }
+    /// Firebase only deletes an account within minutes of a sign-in, so the password
+    /// is checked first. A refusal then comes before anything is gone.
+    func deleteCurrentAccount(password: String) async throws {
+        guard let user = Auth.auth().currentUser, let email = user.email else {
+            throw FirebaseManagerError.unauthenticated
+        }
         let userId = user.uid
+        let profile = userProfile
+        let document = db.collection("profiles").document(userId)
 
-        try await db.collection("profiles").document(userId).delete()
-        try await user.delete()
+        let credential = EmailAuthProvider.credential(withEmail: email, password: password)
+        try await user.reauthenticate(with: credential)
+        do {
+            try await SocialManager.shared.deleteEverything(of: user)
+            try await RemindersManager.shared.deleteCloudState(for: userId)
+            try await document.delete()
+            do {
+                try await user.delete()
+            } catch {
+                // The account stays, so its profile has to stay too. Not awaited: offline it is queued.
+                if let profile {
+                    try? document.setData(from: profile, merge: true)
+                }
+                throw error
+            }
+        } catch {
+            RemindersManager.shared.resumeCloudSync()
+            throw error
+        }
+
         NotificationManager.shared.cancelDailyMusicNotification(forUserID: userId)
+        RemindersManager.shared.removeLocalData(of: userId)
+        // Likes, history and the day's songs: what is kept per account ends with its id.
+        let defaults = UserDefaults.standard
+        for key in defaults.dictionaryRepresentation().keys where key.hasSuffix(".\(userId)") {
+            defaults.removeObject(forKey: key)
+        }
 
         DispatchQueue.main.async {
             self.currentUser = nil
             self.userProfile = nil
+            self.profileLookup = .loading
         }
     }
 
@@ -175,22 +234,27 @@ class FirebaseManager: ObservableObject {
     /// Fetches the current user's profile from Firestore
     func fetchProfile() async {
         guard let userId = currentUser?.uid else { return }
+        if profileLookup == .failed {
+            profileLookup = .loading
+        }
         do {
             let document = try await db.collection("profiles").document(userId).getDocument()
-            
-            if document.exists, let data = document.data() {
-                let profile = try Firestore.Decoder().decode(Profile.self, from: data)
-                DispatchQueue.main.async {
-                    self.userProfile = profile
-                    NotificationManager.shared.ensureDailyMusicNotification(for: profile)
-                }
-            } else {
-                DispatchQueue.main.async {
-                    self.userProfile = nil
-                }
+            guard currentUser?.uid == userId else { return }
+
+            // A profile this version cannot read is set up again, like a missing one.
+            guard let data = document.data(),
+                  let profile = try? Firestore.Decoder().decode(Profile.self, from: data) else {
+                userProfile = nil
+                profileLookup = .missing
+                return
             }
+            userProfile = profile
+            NotificationManager.shared.ensureDailyMusicNotification(for: profile)
         } catch {
             print("Failed to fetch profile: \(error)")
+            if currentUser?.uid == userId {
+                profileLookup = .failed
+            }
         }
     }
     
@@ -205,8 +269,25 @@ class FirebaseManager: ObservableObject {
         }
 
         let data = try Firestore.Encoder().encode(updatedProfile)
-        try await db.collection("profiles").document(userId).setData(data, merge: true)
+        let document = db.collection("profiles").document(userId)
+        try await requireServer(for: document)
+        try await document.setData(data, merge: true)
+        guard currentUser?.uid == userId else { return }
+
         userProfile = updatedProfile
         NotificationManager.shared.ensureDailyMusicNotification(for: updatedProfile)
+    }
+
+    /// Without a connection Firestore only queues a write, and waiting for it never
+    /// ends. A read from the server fails instead, after ten seconds at the latest.
+    private func requireServer(for document: DocumentReference) async throws {
+        do {
+            _ = try await document.getDocument(source: .server)
+        } catch let error as FirestoreErrorCode where error.code == .unavailable {
+            throw FirebaseManagerError.offline
+        } catch {
+            // Reachable: the write itself will say what is wrong.
+            print("Firestore check failed: \(error)")
+        }
     }
 }

@@ -16,3 +16,12 @@ Package.resolved
 
 # Secrets — never commit
 AuraTune/Services/Secrets.swift
+
+push-server/node_modules/
+push-server/.wrangler/
+push-server/.dev.vars
+*.p8
+*serviceAccount*.json
+.firebase/
+firebase-debug.log
+firestore-debug.log

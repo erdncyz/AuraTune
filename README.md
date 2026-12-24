@@ -108,7 +108,7 @@ AuraTune does **not** track users or share data with advertisers.
 - [ ] Sign in with Apple
 - [ ] Apple Watch companion
 - [ ] Mood-based suggestions (manual mood input)
-- [ ] Widget for "Today's Pick"
+- [x] Widgets for "Today's Pick" and water tracking
 - [ ] iOS 17/18 backport (currently iOS 26.4+)
 
 ---

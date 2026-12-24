@@ -11,7 +11,15 @@ class OnboardingViewModel: ObservableObject {
     @Published var selectedSongLanguage: SongLanguagePreference = .random
     
     @Published var isSaving = false
-    @Published var errorMessage: String?
+    @Published private var saveFailed = false
+
+    /// Worded when it is shown, so it follows the app language.
+    var errorMessage: String? {
+        guard saveFailed else { return nil }
+        return LanguageManager.shared.currentLanguage == "en"
+            ? "Your profile could not be saved. Check your connection and try again."
+            : "Profilin kaydedilemedi. Bağlantını kontrol edip tekrar dene."
+    }
     
     let availableGenres = [
         "Pop", "Rock", "Lo-Fi", "Jazz", "Classical", "Hip-Hop", "Electronic", "Indie",
@@ -41,7 +49,7 @@ class OnboardingViewModel: ObservableObject {
     
     func completeOnboarding() async {
         isSaving = true
-        errorMessage = nil
+        saveFailed = false
         defer { isSaving = false }
 
         let profile = Profile(
@@ -56,9 +64,7 @@ class OnboardingViewModel: ObservableObject {
             try await FirebaseManager.shared.saveProfile(profile)
             try? await FirebaseManager.shared.updateAuthDisplayName(userName)
         } catch {
-            errorMessage = LanguageManager.shared.currentLanguage == "en"
-                ? "Your profile could not be saved. Check your connection and try again."
-                : "Profilin kaydedilemedi. Bağlantını kontrol edip tekrar dene."
+            saveFailed = true
         }
     }
 }

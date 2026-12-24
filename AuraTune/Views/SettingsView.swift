@@ -1,366 +1,556 @@
 import SwiftUI
+import UIKit
 import FirebaseAuth
-import UserNotifications
 
 struct SettingsView: View {
+    @EnvironmentObject private var router: AppRouter
     @EnvironmentObject var firebaseManager: FirebaseManager
     @EnvironmentObject var languageManager: LanguageManager
-    @EnvironmentObject var remindersManager: RemindersManager
     @EnvironmentObject var favoritesManager: FavoritesManager
     @EnvironmentObject var historyManager: HistoryManager
     @StateObject private var viewModel = SettingsViewModel()
+    @ObservedObject private var social = SocialManager.shared
     @StateObject private var notificationManager = NotificationManager.shared
+    @AppStorage(AuraAppearance.storageKey) private var appearance = AuraAppearance.system.rawValue
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isNameFocused: Bool
     @State private var showSavedToast = false
     @State private var showAbout = false
-    @State private var authActionError: String?
+    @State private var showsAvatarPicker = false
+    @State private var accountError: AccountError?
+    @State private var hasSaveFailed = false
     @State private var showDeleteConfirmation = false
+    @State private var deletePassword = ""
     @State private var isDeletingAccount = false
     @State private var notificationTestMessage: String?
 
+    private static let selectionAnimation = Animation.spring(response: 0.3, dampingFraction: 0.8)
+    private static let chromeAnimation = Animation.spring(response: 0.36, dampingFraction: 0.84)
+
+    /// Cards whose rows are buttons are padded less than usual and inset their
+    /// rows by the rest, so a press has room to show and content still starts
+    /// at the standard 20 pt.
+    private static let rowCardPadding: CGFloat = 14
+    private static let rowInset: CGFloat = 6
+
     private var isEnglish: Bool { languageManager.currentLanguage == "en" }
-    private let genreColumns = [GridItem(.adaptive(minimum: 92), spacing: 8)]
+
+    private var trimmedName: String {
+        viewModel.userName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var accountEmail: String? {
+        guard let email = firebaseManager.currentUser?.email, !email.isEmpty else { return nil }
+        return email
+    }
+
+    /// Saving needs a name, and a save never starts twice.
+    private var canSave: Bool {
+        !trimmedName.isEmpty && !viewModel.isSaving
+    }
+
+    private var savedMessage: String {
+        isEnglish ? "Changes saved" : "Değişiklikler kaydedildi"
+    }
+
+    private var nameRequiredMessage: String {
+        isEnglish ? "Add your name to save." : "Kaydetmek için adını yaz."
+    }
 
     var body: some View {
-        NavigationStack {
-            AuraFixedHeaderLayout {
-                AuraPageHeader(
-                    eyebrow: isEnglish ? "Profile & preferences" : "Profil ve tercihler",
-                    title: viewModel.userName.isEmpty ? "AuraTune" : viewModel.userName,
-                    subtitle: firebaseManager.currentUser?.email,
-                    icon: "person.fill",
-                    accent: .auraPrimary
-                )
-            } content: {
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: AuraMetrics.sectionSpacing) {
-                        profileSnapshot
-                        preferenceSection
-                        personalSection
-                        dailyMusicNotificationSection
-                        genreSection
-                        platformSection
-                        aboutRow
-                        accountSection
-
-                        if let authActionError {
-                            errorPanel(authActionError)
-                        }
-                    }
-                    .padding(.horizontal, AuraMetrics.pagePadding)
-                    .padding(.top, 22)
-                    .padding(.bottom, 28)
-                    .auraContentColumn()
-                }
-                .scrollDismissesKeyboard(.interactively)
-            }
+        page
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if viewModel.hasChanges {
-                    saveBar
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                ZStack {
+                    if viewModel.hasChanges {
+                        saveDock
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
+                .animation(Self.chromeAnimation, value: viewModel.hasChanges)
             }
             .overlay(alignment: .top) {
                 if showSavedToast {
-                    savedToast
-                        .padding(.horizontal, AuraMetrics.pagePadding)
+                    AuraToast(systemImage: "checkmark.circle.fill", text: savedMessage)
                         .padding(.top, 8)
+                        .allowsHitTesting(false)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
-            .navigationBarHidden(true)
-            .animation(.easeOut(duration: 0.22), value: viewModel.hasChanges)
-            .animation(.easeOut(duration: 0.22), value: showSavedToast)
+            // While the name is being typed the page makes room for the dock at
+            // once and only the dock slides, so the field can scroll clear of it.
+            .animation(isNameFocused ? nil : Self.chromeAnimation, value: viewModel.hasChanges)
+            // Nothing is left to save, so the failure must not greet the next edit.
+            .onChange(of: viewModel.hasChanges) { _, hasChanges in
+                if !hasChanges { hasSaveFailed = false }
+            }
+            .animation(Self.chromeAnimation, value: showSavedToast)
+            .animation(.easeOut(duration: 0.22), value: errorsShown)
             .onChange(of: viewModel.userName) { _, _ in viewModel.checkChanges() }
             .onChange(of: viewModel.wakeUpTime) { _, _ in viewModel.checkChanges() }
             .onChange(of: viewModel.selectedGenres) { _, _ in viewModel.checkChanges() }
             .onChange(of: viewModel.selectedPlatform) { _, _ in viewModel.checkChanges() }
             .onChange(of: viewModel.selectedSongLanguage) { _, _ in viewModel.checkChanges() }
+            .sheet(isPresented: $showsAvatarPicker) { AvatarPickerView() }
             .sheet(isPresented: $showAbout) {
                 AboutView()
             }
-            .onAppear {
-                if let profile = firebaseManager.userProfile {
-                    viewModel.loadProfile(profile)
-                }
-                notificationManager.refreshDailyMusicScheduleStatus()
+            .onAppear(perform: refresh)
+            .onChange(of: router.selectedTab) { _, tab in
+                if tab == .profile { refresh() }
             }
             .alert(isEnglish ? "Delete account?" : "Hesap silinsin mi?", isPresented: $showDeleteConfirmation) {
+                SecureField(isEnglish ? "Password" : "Şifre", text: $deletePassword)
+                    .textContentType(.password)
                 Button(isEnglish ? "Cancel" : "Vazgeç", role: .cancel) {}
                 Button(isEnglish ? "Delete" : "Sil", role: .destructive) {
                     deleteAccount()
                 }
             } message: {
                 Text(isEnglish
-                    ? "Your profile and account will be permanently deleted."
-                    : "Profilin ve hesabın kalıcı olarak silinecek.")
+                    ? "Your profile, reminders and account will be permanently deleted. Enter your password to confirm."
+                    : "Profilin, hatırlatıcıların ve hesabın kalıcı olarak silinecek. Onaylamak için şifreni yaz.")
             }
-        }
-        .preferredColorScheme(.light)
     }
 
-    private var profileSnapshot: some View {
-        HStack(spacing: 0) {
-            snapshotItem(
-                value: "\(viewModel.selectedGenres.count)",
-                label: isEnglish ? "Genres" : "Tür",
-                icon: "music.note.list",
-                tint: .auraSuccess
-            )
-            snapshotDivider
-            snapshotItem(
-                value: "\(favoritesManager.favorites.count)",
-                label: isEnglish ? "Liked" : "Beğeni",
-                icon: "heart.fill",
-                tint: .auraPrimary
-            )
-            snapshotDivider
-            snapshotItem(
-                value: "\(historyManager.history.count)",
-                label: isEnglish ? "History" : "Geçmiş",
-                icon: "clock.arrow.circlepath",
-                tint: .auraTertiary
-            )
+    private var page: some View {
+        AuraScreen(
+            eyebrow: isEnglish ? "Account" : "Hesap",
+            title: isEnglish ? "Profile" : "Profil",
+            palette: .sunrise
+        ) {
+            profileHero
+            appearanceSection
+            languageSection
+            personalSection
+            SocialSettingsSection(isEnglish: isEnglish)
+            notificationSection
+            genreSection
+            platformSection
+            aboutSection
+            accountSection
         }
-        .padding(.vertical, 14)
-        .background(Color.auraSurfaceVariant)
-        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
+    }
+
+    // MARK: - Hero
+
+    private var profileHero: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(spacing: 16) {
+                Button { showsAvatarPicker = true } label: {
+                    avatar.overlay(alignment: .bottomTrailing) {
+                        Image(systemName: "pencil.circle.fill")
+                            .font(.system(size: 22))
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(Color(white: 0.1), .white)
+                    }
+                }
+                .buttonStyle(AuraPressStyle(scale: 0.94))
+                .accessibilityLabel(isEnglish ? "Change profile picture" : "Profil resmini değiştir")
+
+                VStack(alignment: .leading, spacing: 4) {
+                    // Follows the name field as it is typed, as the header always has.
+                    Text(trimmedName.isEmpty ? "AuraTune" : trimmedName)
+                        .font(.auraTitle1)
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
+
+                    if let accountEmail {
+                        Text(accountEmail)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.84))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+
+                Spacer(minLength: 0)
+            }
+
+            Rectangle()
+                .fill(Color.white.opacity(0.18))
+                .frame(height: 1)
+                .accessibilityHidden(true)
+
+            // Below each other at accessibility sizes: a third of the card is too narrow.
+            let statLayout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+            statLayout {
+                heroStat(
+                    value: "\(viewModel.selectedGenres.count)",
+                    label: isEnglish ? "Genres" : "Tür",
+                    systemImage: "music.note.list"
+                )
+                heroStat(
+                    value: "\(favoritesManager.favorites.count)",
+                    label: isEnglish ? "Liked" : "Beğeni",
+                    systemImage: "heart.fill"
+                )
+                heroStat(
+                    value: "\(historyManager.history.count)",
+                    label: isEnglish ? "History" : "Geçmiş",
+                    systemImage: "clock.arrow.circlepath"
+                )
+            }
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            ZStack {
+                AuraBackdrop(palette: .sunrise, animated: true)
+                AuraLegibilityScrim()
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous)
-                .stroke(Color.auraOutline, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 32, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
         }
+        .shadow(color: .black.opacity(0.18), radius: 24, y: 14)
+        .environment(\.colorScheme, .dark)
     }
 
-    private var snapshotDivider: some View {
-        Rectangle()
-            .fill(Color.auraOutline)
-            .frame(width: 1, height: 38)
-    }
+    private var avatar: some View {
+        let side: CGFloat = 68
 
-    private func snapshotItem(value: String, label: String, icon: String, tint: Color) -> some View {
-        VStack(spacing: 5) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(tint)
-                Text(value)
-                    .font(.subheadline.monospacedDigit().weight(.bold))
-                    .foregroundStyle(Color.auraOnSurface)
+        return ZStack {
+            Circle()
+                .fill(Color.white.opacity(0.18))
+
+            if let emoji = social.card?.emoji {
+                Text(emoji).font(.system(size: side * 0.56))
+            } else if let initial = nameInitial {
+                Text(initial)
+                    .font(.system(size: side * 0.44, weight: .bold, design: .serif))
+                    .foregroundStyle(.white)
+            } else {
+                Image(systemName: "music.note")
+                    .font(.system(size: side * 0.38, weight: .bold))
+                    .foregroundStyle(.white)
             }
-            Text(label)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(Color.auraTextSecondary)
         }
-        .frame(maxWidth: .infinity)
+        .frame(width: side, height: side)
+        .overlay {
+            Circle().strokeBorder(Color.white.opacity(0.55), lineWidth: 1.5)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var nameInitial: String? {
+        guard let first = trimmedName.first else { return nil }
+        return String(first).uppercased(with: Locale(identifier: languageManager.currentLanguage))
+    }
+
+    private func heroStat(value: String, label: String, systemImage: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(value)
+                .font(.auraNumeral(.title2))
+                .foregroundStyle(.white)
+                .contentTransition(.numericText())
+
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.caption2.weight(.bold))
+                Text(label)
+                    .font(.caption.weight(.medium))
+            }
+            .foregroundStyle(.white.opacity(0.82))
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 
-    private var preferenceSection: some View {
-        AuraSectionCard(
-            title: isEnglish ? "Language preferences" : "Dil tercihleri",
-            subtitle: isEnglish ? "For the interface and recommendations" : "Arayüz ve öneriler için",
-            icon: "globe",
-            tint: .auraTertiary
-        ) {
-            VStack(spacing: 16) {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(isEnglish ? "App language" : "Uygulama dili")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Color.auraOnSurface)
-                        Text(isEnglish ? "Applies immediately" : "Anında uygulanır")
-                            .font(.caption2)
-                            .foregroundStyle(Color.auraTextSecondary)
-                    }
-                    Spacer()
-                    Picker("", selection: $languageManager.currentLanguage) {
-                        Text("TR").tag("tr")
-                        Text("EN").tag("en")
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 116)
-                }
+    // MARK: - Appearance
 
-                Divider()
+    private var appearanceSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            AuraSectionHeader(
+                title: isEnglish ? "Appearance" : "Görünüm",
+                subtitle: isEnglish ? "Light, dark, or matching your device" : "Açık, koyu ya da cihazınla aynı"
+            )
 
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(isEnglish ? "Song language" : "Şarkı dili")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.auraTextSecondary)
-
-                    HStack(spacing: 8) {
-                        ForEach(SongLanguagePreference.allCases) { option in
-                            selectionButton(
-                                title: option.title(isEnglish: isEnglish),
-                                isSelected: viewModel.selectedSongLanguage == option
-                            ) {
-                                viewModel.selectedSongLanguage = option
-                            }
-                        }
-                    }
-                }
-            }
+            // Applies at once through the app's own storage; not part of the save dock.
+            AuraSegmentedControl(selection: $appearance, segments: appearanceSegments)
+                .auraCard()
         }
     }
+
+    private var appearanceSegments: [AuraSegment<String>] {
+        AuraAppearance.allCases.map { (option: AuraAppearance) -> AuraSegment<String> in
+            AuraSegment(
+                value: option.rawValue,
+                title: option.title(isEnglish: isEnglish),
+                systemImage: appearanceIcon(option)
+            )
+        }
+    }
+
+    private func appearanceIcon(_ option: AuraAppearance) -> String {
+        switch option {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.fill"
+        }
+    }
+
+    // MARK: - Language
+
+    private var languageSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            AuraSectionHeader(
+                title: isEnglish ? "Language preferences" : "Dil tercihleri",
+                subtitle: isEnglish ? "For the interface and recommendations" : "Arayüz ve öneriler için"
+            )
+
+            VStack(alignment: .leading, spacing: 0) {
+                field(
+                    isEnglish ? "App language" : "Uygulama dili",
+                    hint: isEnglish ? "Applies immediately" : "Anında uygulanır"
+                ) {
+                    AuraSegmentedControl(
+                        selection: $languageManager.currentLanguage,
+                        segments: appLanguageSegments
+                    )
+                }
+
+                AuraDivider()
+                    .padding(.vertical, 16)
+
+                field(isEnglish ? "Song language" : "Şarkı dili") {
+                    AuraSegmentedControl(
+                        selection: $viewModel.selectedSongLanguage,
+                        segments: songLanguageSegments
+                    )
+                }
+            }
+            .auraCard()
+        }
+    }
+
+    private var appLanguageSegments: [AuraSegment<String>] {
+        [
+            AuraSegment(value: "tr", title: "TR"),
+            AuraSegment(value: "en", title: "EN")
+        ]
+    }
+
+    private var songLanguageSegments: [AuraSegment<SongLanguagePreference>] {
+        SongLanguagePreference.allCases.map { (option: SongLanguagePreference) -> AuraSegment<SongLanguagePreference> in
+            AuraSegment(value: option, title: option.title(isEnglish: isEnglish))
+        }
+    }
+
+    /// A caption, an optional note beside it, and the control they describe.
+    private func field<Control: View>(
+        _ label: String,
+        hint: String? = nil,
+        @ViewBuilder control: () -> Control
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                AuraFieldLabel(text: label)
+
+                Spacer(minLength: 0)
+
+                if let hint {
+                    Text(hint)
+                        .font(.footnote)
+                        .foregroundStyle(Color.auraInkFaint)
+                }
+            }
+            .accessibilityElement(children: .combine)
+
+            control()
+        }
+    }
+
+    // MARK: - Personal details
 
     private var personalSection: some View {
-        AuraSectionCard(
-            title: isEnglish ? "Personal details" : "Kişisel bilgiler",
-            subtitle: isEnglish ? "Used to tailor your daily experience" : "Günlük deneyimini kişiselleştirmek için",
-            icon: "person.fill",
-            tint: .auraPrimary
-        ) {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(isEnglish ? "Your name" : "Adın")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.auraTextSecondary)
-                    HStack(spacing: 10) {
-                        Image(systemName: "person")
-                            .foregroundStyle(isNameFocused ? Color.auraPrimary : Color.auraTextSecondary)
-                            .frame(width: 20)
-                        TextField(isEnglish ? "e.g. Alex" : "Örn: Aysu", text: $viewModel.userName)
-                            .focused($isNameFocused)
-                            .textContentType(.name)
-                            .textInputAutocapitalization(.words)
-                            .submitLabel(.done)
-                            .onSubmit { isNameFocused = false }
-                    }
-                    .auraField(isFocused: isNameFocused)
-                }
+        VStack(alignment: .leading, spacing: 16) {
+            AuraSectionHeader(
+                title: isEnglish ? "Personal details" : "Kişisel bilgiler",
+                subtitle: isEnglish
+                    ? "Used to tailor your daily experience"
+                    : "Günlük deneyimini kişiselleştirmek için"
+            )
 
-                Divider()
+            VStack(alignment: .leading, spacing: 0) {
+                nameField
 
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(isEnglish ? "Wake-up time" : "Uyanma saati")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Color.auraOnSurface)
-                        Text(isEnglish ? "Daily recommendation time" : "Günlük öneri saati")
-                            .font(.caption)
-                            .foregroundStyle(Color.auraTextSecondary)
-                    }
-                    Spacer()
-                    DatePicker("", selection: $viewModel.wakeUpTime, displayedComponents: .hourAndMinute)
-                        .labelsHidden()
-                        .tint(.auraPrimary)
-                }
+                AuraDivider()
+                    .padding(.vertical, 16)
+
+                wakeUpRow
             }
+            .auraCard()
         }
     }
 
-    private var genreSection: some View {
-        AuraSectionCard(
-            title: isEnglish ? "Favorite genres" : "Sevdiğin türler",
-            subtitle: isEnglish
-                ? "Selected \(viewModel.selectedGenres.count) of \(Profile.maxGenreSelection)"
-                : "\(Profile.maxGenreSelection) türden \(viewModel.selectedGenres.count) seçildi",
-            icon: "music.note.list",
-            tint: .auraSuccess
-        ) {
-            LazyVGrid(columns: genreColumns, spacing: 8) {
-                ForEach(viewModel.availableGenres, id: \.self) { genre in
-                    let isSelected = viewModel.selectedGenres.contains(genre)
-                    Button {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            viewModel.toggleGenre(genre)
-                            viewModel.checkChanges()
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            if isSelected {
-                                Image(systemName: "checkmark")
-                                    .font(.caption2.weight(.bold))
-                            }
-                            Text(LocalizedStringKey(genre))
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(2)
-                                .minimumScaleFactor(0.8)
-                        }
-                        .foregroundStyle(isSelected ? Color.white : Color.auraOnSurface)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .padding(.horizontal, 7)
-                        .background(isSelected ? Color.auraSuccess : Color.auraSurface)
-                        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous)
-                                .stroke(isSelected ? Color.auraSuccess : Color.auraOutline, lineWidth: 1)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                }
-            }
-        }
-    }
-
-    private var dailyMusicNotificationSection: some View {
-        AuraSectionCard(
-            title: isEnglish ? "Daily music notification" : "Günlük müzik bildirimi",
-            subtitle: String(
-                format: isEnglish ? "Every day at %@" : "Her gün %@ saatinde",
-                notificationTimeText
-            ),
-            icon: "bell.badge.fill",
-            tint: notificationStatusColor
-        ) {
-            VStack(spacing: 12) {
+    private var nameField: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            field(isEnglish ? "Your name" : "Adın") {
                 HStack(spacing: 10) {
-                    Image(systemName: notificationStatusIcon)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(notificationStatusColor)
-                        .frame(width: 36, height: 36)
-                        .background(notificationStatusColor.opacity(0.1))
-                        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
+                    Image(systemName: "person")
+                        .foregroundStyle(isNameFocused ? Color.auraAccent : Color.auraInkFaint)
+                        .frame(width: 20)
+                        .accessibilityHidden(true)
 
-                    VStack(alignment: .leading, spacing: 2) {
+                    TextField(
+                        namePrompt,
+                        text: $viewModel.userName,
+                        prompt: Text(namePrompt).foregroundStyle(Color.auraInkFaint)
+                    )
+                    .focused($isNameFocused)
+                    .textContentType(.name)
+                    .textInputAutocapitalization(.words)
+                    .submitLabel(.done)
+                    .onSubmit { isNameFocused = false }
+                    .accessibilityLabel(isEnglish ? "Your name" : "Adın")
+                }
+                .auraInput(isFocused: isNameFocused)
+                // The whole field focuses, not only the text inside it.
+                .contentShape(Rectangle())
+                .onTapGesture { isNameFocused = true }
+            }
+
+            // Says why saving is unavailable instead of leaving a dead button.
+            if trimmedName.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(Color.auraCaution)
+                        .accessibilityHidden(true)
+                    Text(nameRequiredMessage)
+                        .foregroundStyle(Color.auraInkSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.footnote)
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: trimmedName.isEmpty)
+    }
+
+    private var namePrompt: String {
+        isEnglish ? "e.g. Alex" : "Örn: Aysu"
+    }
+
+    private var wakeUpRow: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(isEnglish ? "Wake-up time" : "Uyanma saati")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Color.auraInk)
+                Text(isEnglish ? "Daily recommendation time" : "Günlük öneri saati")
+                    .font(.footnote)
+                    .foregroundStyle(Color.auraInkSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+
+            Spacer(minLength: 8)
+
+            DatePicker(
+                isEnglish ? "Wake-up time" : "Uyanma saati",
+                selection: $viewModel.wakeUpTime,
+                displayedComponents: .hourAndMinute
+            )
+            .labelsHidden()
+        }
+        .frame(minHeight: AuraLayout.minTap)
+    }
+
+    // MARK: - Daily music notification
+
+    private var notificationSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            AuraSectionHeader(
+                title: isEnglish ? "Daily music notification" : "Günlük müzik bildirimi",
+                subtitle: String(
+                    format: isEnglish ? "Every day at %@" : "Her gün saat %@",
+                    notificationTimeText
+                )
+            )
+
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .top, spacing: 14) {
+                    AuraIconTile(systemName: notificationStatusIcon, tint: notificationStatusColor, size: 44)
+                        .contentTransition(.symbolEffect(.replace))
+
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(notificationStatusTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color.auraOnSurface)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(Color.auraInk)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text(notificationStatusDetail)
-                            .font(.caption)
-                            .foregroundStyle(Color.auraTextSecondary)
+                            .font(.subheadline)
+                            .foregroundStyle(Color.auraInkSoft)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+
                     Spacer(minLength: 0)
                 }
+                .accessibilityElement(children: .combine)
 
-                if isDailyMusicScheduleCurrent {
-                    Button(action: sendTestNotification) {
-                        Label(
-                            isEnglish ? "Send test in 5 seconds" : "5 saniye içinde test gönder",
-                            systemImage: "paperplane.fill"
-                        )
-                    }
-                    .buttonStyle(M3TonalButton())
-                } else if notificationManager.dailyMusicScheduleStatus == .scheduled {
-                    Button(action: saveChanges) {
-                        Label(
-                            isEnglish ? "Save new notification time" : "Yeni bildirim saatini kaydet",
-                            systemImage: "clock.badge.checkmark.fill"
-                        )
-                    }
-                    .buttonStyle(M3FilledButton(tint: .auraWarning))
-                } else {
-                    Button(action: repairDailyMusicNotification) {
-                        Label(
-                            isEnglish ? "Enable and repair" : "Etkinleştir ve düzelt",
-                            systemImage: "wrench.and.screwdriver.fill"
-                        )
-                    }
-                    .buttonStyle(M3FilledButton())
-                }
+                notificationAction
 
                 if let notificationTestMessage {
-                    Text(notificationTestMessage)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(notificationStatusColor)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    notificationFeedback(notificationTestMessage)
                         .transition(.opacity)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .auraCard()
+            // The title is different in every state, so it doubles as the animation key.
+            .animation(.easeInOut(duration: 0.25), value: notificationStatusTitle)
+            .animation(.easeOut(duration: 0.2), value: notificationTestMessage)
         }
+    }
+
+    @ViewBuilder private var notificationAction: some View {
+        if isDailyMusicScheduleCurrent {
+            Button(action: sendTestNotification) {
+                Label(
+                    isEnglish ? "Send test in 5 seconds" : "5 saniye içinde test gönder",
+                    systemImage: "paperplane.fill"
+                )
+            }
+            .buttonStyle(AuraSecondaryButtonStyle(height: 46))
+        } else if notificationManager.dailyMusicScheduleStatus == .scheduled {
+            Button(action: saveChanges) {
+                Label(
+                    isEnglish ? "Save new notification time" : "Yeni bildirim saatini kaydet",
+                    systemImage: "clock.badge.checkmark.fill"
+                )
+            }
+            .buttonStyle(AuraSecondaryButtonStyle(tint: .auraCaution, height: 46))
+            .disabled(!canSave)
+        } else {
+            Button(action: repairDailyMusicNotification) {
+                Label(
+                    isEnglish ? "Enable and repair" : "Etkinleştir ve düzelt",
+                    systemImage: "wrench.and.screwdriver.fill"
+                )
+            }
+            .buttonStyle(AuraSecondaryButtonStyle(height: 46))
+        }
+    }
+
+    private func notificationFeedback(_ message: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "info.circle.fill")
+                .foregroundStyle(notificationStatusColor)
+                .accessibilityHidden(true)
+            Text(message)
+                .foregroundStyle(Color.auraInk)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.footnote.weight(.medium))
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var notificationTimeText: String {
@@ -406,8 +596,8 @@ struct SettingsView: View {
         case .scheduled:
             return isDailyMusicScheduleCurrent
                 ? (isEnglish
-                    ? "AuraTune will keep one repeating notification scheduled."
-                    : "AuraTune tekrar eden tek bildirimi sürekli planlı tutar.")
+                    ? "AuraTune has your upcoming daily song notifications ready."
+                    : "AuraTune yaklaşan günlük şarkı bildirimlerini hazır tutuyor.")
                 : (isEnglish
                     ? "Save changes to move the active notification to the new time."
                     : "Aktif bildirimi yeni saate taşımak için değişiklikleri kaydet.")
@@ -435,9 +625,9 @@ struct SettingsView: View {
 
     private var notificationStatusColor: Color {
         switch notificationManager.dailyMusicScheduleStatus {
-        case .scheduled: return isDailyMusicScheduleCurrent ? .auraSuccess : .auraWarning
-        case .checking: return .auraSecondary
-        case .permissionRequired, .missing, .failed: return .auraDanger
+        case .scheduled: return isDailyMusicScheduleCurrent ? .auraPositive : .auraCaution
+        case .checking: return .auraSky
+        case .permissionRequired, .missing, .failed: return .auraNegative
         }
     }
 
@@ -449,6 +639,278 @@ struct SettingsView: View {
             platform: viewModel.selectedPlatform,
             songLanguage: viewModel.selectedSongLanguage
         )
+    }
+
+    // MARK: - Genres
+
+    private var isGenreLimitReached: Bool {
+        viewModel.selectedGenres.count >= Profile.maxGenreSelection
+    }
+
+    private var genreSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            AuraSectionHeader(
+                title: isEnglish ? "Favorite genres" : "Sevdiğin türler",
+                subtitle: isEnglish
+                    ? "Your recommendations are shaped by these"
+                    : "Önerilerin bu türlere göre seçilir"
+            ) {
+                genreCounter
+            }
+
+            VStack(alignment: .leading, spacing: 16) {
+                AuraFlowLayout(spacing: 8) {
+                    ForEach(viewModel.availableGenres, id: \.self) { (genre: String) in
+                        genreChip(genre)
+                    }
+                }
+
+                // Below the chips, so appearing never moves them under the finger.
+                if isGenreLimitReached {
+                    AuraBanner(kind: .info, message: genreLimitMessage)
+                        .transition(.opacity)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .auraCard()
+        }
+    }
+
+    private var genreCounter: some View {
+        let count = viewModel.selectedGenres.count
+        let limit = Profile.maxGenreSelection
+        let spokenCount: String = isEnglish
+            ? "Selected \(count) of \(limit)"
+            : "\(limit) türden \(count) seçildi"
+
+        return AuraBadge(
+            text: "\(count)/\(limit)",
+            tint: isGenreLimitReached ? Color.auraAccentText : Color.auraInkSoft
+        )
+        .monospacedDigit()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spokenCount)
+    }
+
+    private func genreChip(_ genre: String) -> some View {
+        let isSelected = viewModel.selectedGenres.contains(genre)
+        let isLocked = isGenreLimitReached && !isSelected
+
+        // The plus is as wide as the checkmark that replaces it, so selecting
+        // a chip never reflows the rows.
+        return AuraChip(
+            title: languageManager.localized(genre),
+            systemImage: "plus",
+            isSelected: isSelected
+        ) {
+            toggleGenre(genre)
+        }
+        .disabled(isLocked)
+        .opacity(isLocked ? 0.4 : 1)
+    }
+
+    private var genreLimitMessage: String {
+        isEnglish
+            ? "You can pick up to \(Profile.maxGenreSelection) genres. Remove one to add another."
+            : "En fazla \(Profile.maxGenreSelection) tür seçebilirsin. Yenisini eklemek için önce birini kaldır."
+    }
+
+    // MARK: - Listening service
+
+    private var platformSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            AuraSectionHeader(
+                title: isEnglish ? "Listening service" : "Müzik uygulaması",
+                subtitle: isEnglish
+                    ? "Songs open directly in this app"
+                    : "Şarkılar doğrudan bu uygulamada açılır"
+            )
+
+            VStack(spacing: 0) {
+                ForEach(Array(viewModel.availablePlatforms.enumerated()), id: \.element) { index, value in
+                    platformRow(value)
+
+                    if index < viewModel.availablePlatforms.count - 1 {
+                        rowDivider
+                    }
+                }
+            }
+            .auraCard(padding: Self.rowCardPadding)
+        }
+    }
+
+    /// `value` is the string the profile stores; `MusicPlatform` only dresses it.
+    private func platformRow(_ value: String) -> some View {
+        let platform = MusicPlatform(profileValue: value)
+        let isSelected = viewModel.selectedPlatform == value
+
+        return Button {
+            selectPlatform(value)
+        } label: {
+            AuraSettingRow(systemImage: platform.icon, tint: platform.tint, title: platform.name) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? Color.auraAccent : Color.auraInk.opacity(0.2))
+                    .contentTransition(.symbolEffect(.replace))
+                    .accessibilityHidden(true)
+            }
+            .padding(Self.rowInset)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(AuraPressStyle(scale: 0.985))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    /// Starts under the row titles: past the inset, the 38 pt icon tile and its 14 pt gap.
+    private var rowDivider: some View {
+        AuraDivider(leading: Self.rowInset + 52)
+            .padding(.trailing, Self.rowInset)
+    }
+
+    // MARK: - About
+
+    private var aboutSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            AuraSectionHeader(title: isEnglish ? "App" : "Uygulama")
+
+            Button {
+                showAbout = true
+            } label: {
+                AuraSettingRow(
+                    systemImage: "info.circle.fill",
+                    tint: .auraSky,
+                    title: isEnglish ? "About AuraTune" : "AuraTune hakkında",
+                    subtitle: isEnglish ? "Version, features and credits" : "Sürüm, özellikler ve bilgiler"
+                ) {
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(Color.auraInkFaint)
+                        .accessibilityHidden(true)
+                }
+                .padding(Self.rowInset)
+                .auraCard(padding: Self.rowCardPadding)
+                .contentShape(RoundedRectangle(cornerRadius: AuraLayout.cardRadius, style: .continuous))
+            }
+            .buttonStyle(AuraPressStyle(scale: 0.985))
+        }
+    }
+
+    // MARK: - Account
+
+    private var accountSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            AuraSectionHeader(
+                title: isEnglish ? "Account" : "Hesap",
+                subtitle: accountEmail
+            )
+
+            VStack(spacing: 0) {
+                Button(action: signOut) {
+                    SettingsActionRow(
+                        systemImage: "rectangle.portrait.and.arrow.right",
+                        title: isEnglish ? "Log out" : "Çıkış yap"
+                    )
+                    .padding(Self.rowInset)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(AuraPressStyle(scale: 0.985))
+
+                rowDivider
+
+                Button {
+                    deletePassword = ""
+                    showDeleteConfirmation = true
+                } label: {
+                    SettingsActionRow(
+                        systemImage: "trash",
+                        title: isEnglish ? "Delete account" : "Hesabı sil",
+                        tint: .auraNegative,
+                        titleColor: .auraNegative,
+                        isBusy: isDeletingAccount
+                    )
+                    .padding(Self.rowInset)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(AuraPressStyle(scale: 0.985))
+                .disabled(isDeletingAccount)
+            }
+            .auraCard(padding: Self.rowCardPadding)
+
+            if let accountError {
+                AuraBanner(kind: .error, message: message(for: accountError))
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    // MARK: - Save dock
+
+    private var saveDock: some View {
+        AuraBottomBar {
+            VStack(spacing: 10) {
+                // Next to the button that was pressed, wherever the page is scrolled.
+                if hasSaveFailed {
+                    AuraBanner(kind: .error, message: saveFailedMessage)
+                        // Any larger, and it would cover the page on a small phone.
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                        .transition(.opacity)
+                }
+
+                Button(action: saveChanges) {
+                    HStack(spacing: 8) {
+                        if viewModel.isSaving {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(Color.auraInkSoft)
+                        } else {
+                            Image(systemName: "checkmark")
+                        }
+                        Text(viewModel.isSaving
+                            ? (isEnglish ? "Saving…" : "Kaydediliyor…")
+                            : (isEnglish ? "Save changes" : "Değişiklikleri kaydet"))
+                    }
+                }
+                .buttonStyle(AuraPrimaryButtonStyle())
+                .disabled(!canSave)
+                .accessibilityHint(trimmedName.isEmpty ? nameRequiredMessage : "")
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    private func saveChanges() {
+        isNameFocused = false
+        hasSaveFailed = false
+        Task {
+            do {
+                try await viewModel.saveSettings()
+                AuraHaptics.success()
+                UIAccessibility.post(notification: .announcement, argument: savedMessage)
+                withAnimation { showSavedToast = true }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                withAnimation { showSavedToast = false }
+            } catch {
+                hasSaveFailed = true
+                announceError(saveFailedMessage)
+            }
+        }
+    }
+
+    private func toggleGenre(_ genre: String) {
+        AuraHaptics.select()
+        withAnimation(Self.selectionAnimation) {
+            viewModel.toggleGenre(genre)
+            viewModel.checkChanges()
+        }
+    }
+
+    private func selectPlatform(_ value: String) {
+        guard viewModel.selectedPlatform != value else { return }
+        AuraHaptics.select()
+        withAnimation(Self.selectionAnimation) {
+            viewModel.selectedPlatform = value
+        }
     }
 
     private func repairDailyMusicNotification() {
@@ -479,233 +941,118 @@ struct SettingsView: View {
         }
     }
 
-    private var platformSection: some View {
-        AuraSectionCard(
-            title: isEnglish ? "Listening service" : "Müzik uygulaması",
-            subtitle: isEnglish ? "Songs open directly in this app" : "Şarkılar doğrudan bu uygulamada açılır",
-            icon: "headphones",
-            tint: .auraSecondary
-        ) {
-            VStack(spacing: 8) {
-                ForEach(viewModel.availablePlatforms, id: \.self) { platform in
-                    let isSelected = viewModel.selectedPlatform == platform
-                    Button {
-                        viewModel.selectedPlatform = platform
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: platformIcon(platform))
-                                .font(.system(size: 17, weight: .semibold))
-                                .foregroundStyle(isSelected ? Color.white : Color.auraTextSecondary)
-                                .frame(width: 36, height: 36)
-                                .background(isSelected ? Color.auraDeepAccent : Color.auraSurface)
-                                .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-                            Text(platform)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Color.auraOnSurface)
-                            Spacer()
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 20))
-                                .foregroundStyle(isSelected ? Color.auraPrimary : Color.auraOutline)
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 56)
-                        .background(isSelected ? Color.auraPrimary.opacity(0.07) : Color.auraSurface)
-                        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous)
-                                .stroke(isSelected ? Color.auraPrimary.opacity(0.35) : Color.auraOutline, lineWidth: 1)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                }
-            }
+    private func refresh() {
+        // Coming back from another tab, unsaved changes are still there.
+        if let profile = firebaseManager.userProfile, !viewModel.hasChanges {
+            viewModel.loadProfile(profile)
         }
+        notificationManager.refreshDailyMusicScheduleStatus()
     }
 
-    private var aboutRow: some View {
-        Button {
-            showAbout = true
-        } label: {
-            HStack(spacing: 12) {
-                AuraIconBadge(icon: "info.circle.fill", tint: .auraTertiary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(isEnglish ? "About AuraTune" : "AuraTune hakkında")
-                        .font(.auraSectionTitle)
-                        .foregroundStyle(Color.auraOnSurface)
-                    Text(isEnglish ? "Version, features and credits" : "Sürüm, özellikler ve bilgiler")
-                        .font(.caption)
-                        .foregroundStyle(Color.auraTextSecondary)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.auraTextSecondary)
-            }
-            .auraCardSurface()
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var accountSection: some View {
-        AuraSectionCard(
-            title: isEnglish ? "Account" : "Hesap",
-            subtitle: firebaseManager.currentUser?.email,
-            icon: "person.crop.circle",
-            tint: .auraTextSecondary
-        ) {
-            VStack(spacing: 10) {
-                Button {
-                    do {
-                        try firebaseManager.signOut()
-                    } catch {
-                        authActionError = error.localizedDescription
-                    }
-                } label: {
-                    Label(isEnglish ? "Log out" : "Çıkış yap", systemImage: "rectangle.portrait.and.arrow.right")
-                }
-                .buttonStyle(M3TonalButton())
-
-                Button {
-                    showDeleteConfirmation = true
-                } label: {
-                    HStack(spacing: 9) {
-                        if isDeletingAccount {
-                            ProgressView()
-                                .tint(.auraDanger)
-                        } else {
-                            Image(systemName: "trash")
-                        }
-                        Text(isEnglish ? "Delete account" : "Hesabı sil")
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.auraDanger)
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .background(Color.auraDanger.opacity(0.07))
-                    .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.controlRadius, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: AuraMetrics.controlRadius, style: .continuous)
-                            .stroke(Color.auraDanger.opacity(0.18), lineWidth: 1)
-                    }
-                }
-                .buttonStyle(.plain)
-                .disabled(isDeletingAccount)
-            }
-        }
-    }
-
-    private func selectionButton(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(isSelected ? Color.white : Color.auraOnSurface)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(isSelected ? Color.auraTertiary : Color.auraSurface)
-                .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous)
-                        .stroke(isSelected ? Color.auraTertiary : Color.auraOutline, lineWidth: 1)
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private var saveBar: some View {
-        VStack(spacing: 0) {
-            Divider()
-            Button(action: saveChanges) {
-                HStack(spacing: 9) {
-                    if viewModel.isSaving {
-                        ProgressView()
-                            .tint(.white)
-                    } else {
-                        Image(systemName: "checkmark")
-                    }
-                    Text(viewModel.isSaving
-                        ? (isEnglish ? "Saving..." : "Kaydediliyor...")
-                        : (isEnglish ? "Save changes" : "Değişiklikleri kaydet"))
-                }
-            }
-            .buttonStyle(M3FilledButton())
-            .disabled(viewModel.userName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || viewModel.isSaving)
-            .padding(.horizontal, AuraMetrics.pagePadding)
-            .padding(.vertical, 12)
-            .auraContentColumn()
-        }
-        .background(.ultraThinMaterial)
-    }
-
-    private var savedToast: some View {
-        HStack(spacing: 9) {
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(Color.auraSuccess)
-            Text(isEnglish ? "Changes saved" : "Değişiklikler kaydedildi")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.auraOnSurface)
-            Spacer()
-        }
-        .padding(14)
-        .background(.regularMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous)
-                .stroke(Color.auraOutline, lineWidth: 1)
-        }
-        .shadow(color: Color.auraDeepAccent.opacity(0.12), radius: 12, y: 5)
-    }
-
-    private func errorPanel(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-            Text(message)
-                .font(.footnote)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .foregroundStyle(Color.auraDanger)
-        .padding(14)
-        .background(Color.auraDanger.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-    }
-
-    private func saveChanges() {
-        isNameFocused = false
-        authActionError = nil
-        Task {
-            do {
-                try await viewModel.saveSettings()
-                withAnimation { showSavedToast = true }
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                withAnimation { showSavedToast = false }
-            } catch {
-                authActionError = isEnglish
-                    ? "Changes could not be saved. Check your connection and try again."
-                    : "Değişiklikler kaydedilemedi. Bağlantını kontrol edip tekrar dene."
-            }
+    private func signOut() {
+        do {
+            try firebaseManager.signOut()
+        } catch {
+            showAccountError(.localized(AuthViewModel.messageKey(for: error)))
         }
     }
 
     private func deleteAccount() {
+        let password = deletePassword
+        deletePassword = ""
+        accountError = nil
+
+        guard !password.isEmpty else {
+            showAccountError(.missingPassword)
+            return
+        }
+
         Task {
             isDeletingAccount = true
+            defer { isDeletingAccount = false }
             do {
-                try await firebaseManager.deleteCurrentAccount()
+                try await firebaseManager.deleteCurrentAccount(password: password)
             } catch {
-                authActionError = error.localizedDescription
+                // The e-mail is known here, so only the password can be wrong.
+                let key = AuthViewModel.messageKey(for: error)
+                showAccountError(.localized(
+                    key == "auth.error.invalidCredential" ? "auth.error.wrongPassword" : key
+                ))
             }
-            isDeletingAccount = false
         }
     }
 
-    private func platformIcon(_ platform: String) -> String {
-        switch platform {
-        case "Spotify": return "music.note"
-        case "Apple Music": return "applelogo"
-        case "YouTube Music": return "play.rectangle.fill"
-        default: return "headphones"
+    // MARK: - Errors
+
+    /// Kept as a reason and worded when shown, so it follows the app language.
+    private enum AccountError: Equatable {
+        case missingPassword
+        case localized(String)
+    }
+
+    private struct ErrorsShown: Equatable {
+        let account: AccountError?
+        let hasSaveFailed: Bool
+    }
+
+    private var errorsShown: ErrorsShown {
+        ErrorsShown(account: accountError, hasSaveFailed: hasSaveFailed)
+    }
+
+    private var saveFailedMessage: String {
+        isEnglish
+            ? "Changes could not be saved. Check your connection and try again."
+            : "Değişiklikler kaydedilemedi. Bağlantını kontrol edip tekrar dene."
+    }
+
+    private func message(for error: AccountError) -> String {
+        switch error {
+        case .missingPassword:
+            return isEnglish
+                ? "Enter your password to delete your account."
+                : "Hesabını silmek için şifreni yazman gerekiyor."
+        case .localized(let key):
+            return languageManager.localized(key)
         }
+    }
+
+    private func showAccountError(_ error: AccountError) {
+        accountError = error
+        announceError(message(for: error))
+    }
+
+    private func announceError(_ message: String) {
+        AuraHaptics.warning()
+        UIAccessibility.post(notification: .announcement, argument: message)
+    }
+}
+
+// MARK: - Rows
+
+/// An account action as a row: `AuraSettingRow`'s layout with a title that
+/// can carry the destructive tint and a spinner while the action runs.
+private struct SettingsActionRow: View {
+    let systemImage: String
+    let title: String
+    var tint: Color = .auraInkSoft
+    var titleColor: Color = .auraInk
+    var isBusy: Bool = false
+
+    var body: some View {
+        HStack(spacing: 14) {
+            AuraIconTile(systemName: systemImage, tint: tint, size: 38)
+
+            Text(title)
+                .font(.body.weight(.medium))
+                .foregroundStyle(titleColor)
+
+            Spacer(minLength: 8)
+
+            if isBusy {
+                ProgressView()
+                    .tint(tint)
+            }
+        }
+        .frame(minHeight: AuraLayout.minTap)
     }
 }

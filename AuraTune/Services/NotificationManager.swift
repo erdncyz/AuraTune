@@ -40,10 +40,14 @@ class NotificationManager: NSObject, ObservableObject {
     @Published private(set) var dailyMusicScheduledComponents: DateComponents?
 
     private let dailyMusicIdentifier = "morning_suggestion"
+    private let dailyMusicIdentifierPrefix = "morning_suggestion."
+    private let dailyMusicRotationDays = 7
     private let dailyMusicTestIdentifier = "daily_music_test"
     private let dailyMusicSoundFileName = "AuraTuneDailyV1.wav"
     private let waterSoundFileName = "AuraTuneWaterDropsV1.wav"
-    private let waterSnoozeUnlockKey = "aura_waterSnoozeUnlocked"
+    private let waterSnoozeIdentifier = "water_snooze"
+    private var waterPlan: WaterPlanSignature?
+    private var coverTask: Task<Void, Never>?
     private let notificationSoundLock = NSLock()
     private var dailyMusicScheduleRevision = 0
     private var notificationMutationTask: Task<Void, Never>?
@@ -111,13 +115,11 @@ class NotificationManager: NSObject, ObservableObject {
                 }
             }
 
-            DispatchQueue.main.async { completion?(granted) }
+            DispatchQueue.main.async {
+                PushService.shared.registerIfAllowed()
+                completion?(granted)
+            }
         }
-    }
-
-    func configureWaterRewardFeatures(snoozeUnlocked: Bool) {
-        UserDefaults.standard.set(snoozeUnlocked, forKey: waterSnoozeUnlockKey)
-        registerNotificationCategories()
     }
 
     private func registerNotificationCategories() {
@@ -128,8 +130,9 @@ class NotificationManager: NSObject, ObservableObject {
             actions: [
                 UNNotificationAction(
                     identifier: DailyMusicAction.listen,
-                    title: isEnglish ? "Continue on Platform" : "Platformda Devam Et",
-                    options: [.foreground]
+                    title: isEnglish ? "Listen now" : "Şimdi dinle",
+                    options: [.foreground],
+                    icon: UNNotificationActionIcon(systemImageName: "play.fill")
                 )
             ],
             intentIdentifiers: [],
@@ -139,30 +142,27 @@ class NotificationManager: NSObject, ObservableObject {
         let drankAction = UNNotificationAction(
             identifier: WaterAction.drank,
             title: isEnglish ? "I Drank" : "İçtim",
-            options: []
+            options: [],
+            icon: UNNotificationActionIcon(systemImageName: "drop.fill")
         )
 
         let skippedAction = UNNotificationAction(
             identifier: WaterAction.skipped,
             title: isEnglish ? "Not Now" : "Şimdi Değil",
-            options: []
+            options: [],
+            icon: UNNotificationActionIcon(systemImageName: "xmark")
         )
 
         let snoozeAction = UNNotificationAction(
             identifier: WaterAction.snooze,
             title: isEnglish ? "In 15 Minutes" : "15 Dakika Sonra",
-            options: []
+            options: [],
+            icon: UNNotificationActionIcon(systemImageName: "clock.arrow.circlepath")
         )
-
-        var waterActions = [drankAction]
-        if UserDefaults.standard.bool(forKey: waterSnoozeUnlockKey) {
-            waterActions.append(snoozeAction)
-        }
-        waterActions.append(skippedAction)
 
         let waterCategory = UNNotificationCategory(
             identifier: NotificationCategory.water,
-            actions: waterActions,
+            actions: [drankAction, snoozeAction, skippedAction],
             intentIdentifiers: [],
             options: [.customDismissAction]
         )
@@ -185,103 +185,278 @@ class NotificationManager: NSObject, ObservableObject {
             options: []
         )
 
-        UNUserNotificationCenter.current().setNotificationCategories([
+        UNUserNotificationCenter.current().setNotificationCategories(Set([
             dailyMusicCategory,
             waterCategory,
             medicineCategory
-        ])
+        ] + SocialManager.notificationCategories(isEnglish: isEnglish)))
     }
 
-    private func greeting(for hour: Int, isEnglish: Bool) -> String {
-        if isEnglish {
-            switch hour {
-            case 5..<12:  return "Good Morning ☀️"
-            case 12..<17: return "Good Afternoon ⛅"
-            case 17..<21: return "Good Evening ✨"
-            default:      return "Good Night 🌙"
-            }
-        }
-
+    /// "☀️ Günaydın Deniz, şarkın hazır"
+    private func dailyMusicTitle(at time: Date, name: String, isEnglish: Bool) -> String {
+        let hour = Calendar.current.component(.hour, from: time)
+        let icon: String, greeting: String
         switch hour {
-        case 5..<12:  return "Günaydın ☀️"
-        case 12..<17: return "İyi Öğlenler ⛅"
-        case 17..<21: return "İyi Akşamlar ✨"
-        default:      return "İyi Geceler 🌙"
+        case 5..<12: (icon, greeting) = ("☀️", isEnglish ? "Good morning" : "Günaydın")
+        case 12..<17: (icon, greeting) = ("🌤️", isEnglish ? "Good afternoon" : "İyi öğlenler")
+        case 17..<21: (icon, greeting) = ("🌇", isEnglish ? "Good evening" : "İyi akşamlar")
+        default: (icon, greeting) = ("🌙", isEnglish ? "Good night" : "İyi geceler")
         }
-    }
-    
-    func ensureDailyMusicNotification(for profile: Profile, suggestion: SongSuggestion? = nil) {
-        scheduleDailyMusicNotification(
-            at: profile.wakeUpTime,
-            suggestion: suggestion,
-            platform: profile.platform
-        )
+        // Only the first name: the banner has room for one line.
+        let firstName = name.split(separator: " ").first.map { " \($0)" } ?? ""
+        return "\(icon) \(greeting)\(firstName), " + (isEnglish ? "your song is here" : "şarkın hazır")
     }
 
-    /// Maintains one repeating request. A nil update preserves the last personalized song.
-    func scheduleDailyMusicNotification(at time: Date, suggestion: SongSuggestion?, platform: String) {
+    func ensureDailyMusicNotification(for profile: Profile, suggestion: SongSuggestion? = nil) {
+        if let suggestion {
+            scheduleDailyMusicRotation(
+                for: profile,
+                dailySuggestion: suggestion,
+                additionalSuggestions: []
+            )
+            return
+        }
+
+        ensureDailyMusicFallback(for: profile)
+    }
+
+    /// Builds a seven-day local notification plan. Each available song is used at
+    /// most once; remaining days use an honest generic reminder instead of replaying
+    /// a stale recommendation.
+    func scheduleDailyMusicRotation(
+        for profile: Profile,
+        dailySuggestion: SongSuggestion,
+        additionalSuggestions: [SongSuggestion]
+    ) {
         registerNotificationCategories()
         dailyMusicScheduleStatus = .checking
         dailyMusicScheduleRevision += 1
         let revision = dailyMusicScheduleRevision
 
-        if let suggestion {
-            storeDailySuggestion(suggestion)
+        storeDailySuggestion(dailySuggestion)
+
+        // Without a new mix, the songs already planned for the coming days stay.
+        let candidates = additionalSuggestions.isEmpty ? upcomingPlannedSongs() : additionalSuggestions
+        var seenKeys: Set<String> = [dailySuggestion.stableKey]
+        let uniqueAdditional = candidates.filter { seenKeys.insert($0.stableKey).inserted }
+        let nextDelivery = nextDailyDeliveryDate(at: profile.wakeUpTime)
+        let isToday = Calendar.current.isDateInToday(nextDelivery)
+        let songs = isToday ? [dailySuggestion] + uniqueAdditional : uniqueAdditional
+        let plan = (0..<dailyMusicRotationDays).compactMap { offset -> PlannedDelivery? in
+            Calendar.current.date(byAdding: .day, value: offset, to: nextDelivery).map {
+                PlannedDelivery(date: $0, song: offset < songs.count ? songs[offset] : nil)
+            }
         }
 
-        let effectiveSuggestion = suggestion ?? storedDailySuggestion()
-        let isEnglish = LanguageManager.shared.currentLanguage == "en"
-        let hour = Calendar.current.component(.hour, from: time)
-        let greetingText = greeting(for: hour, isEnglish: isEnglish)
-        let content = dailyMusicContent(
-            greeting: greetingText,
-            suggestion: effectiveSuggestion,
-            platform: platform,
-            isEnglish: isEnglish
-        )
+        publishDailyWidget(today: dailySuggestion, plan: plan, platform: profile.platform)
+        enqueueDailyMusicPlan(plan, for: profile, revision: revision)
 
-        let components = Calendar.current.dateComponents([.hour, .minute], from: time)
-        let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
+        // The notifications are safe by now. Covers that are not here yet may take a
+        // while; once they arrive, the same plan is made again with them.
+        coverTask?.cancel()
+        coverTask = Task { [weak self] in
+            let songs = [dailySuggestion] + plan.compactMap(\.song)
+            guard await WidgetPublisher.loadCovers(for: songs),
+                  let self, !Task.isCancelled, revision == self.dailyMusicScheduleRevision else { return }
+            self.publishDailyWidget(today: dailySuggestion, plan: plan, platform: profile.platform)
+            self.enqueueDailyMusicPlan(plan, for: profile, revision: revision)
+        }
+    }
+
+    private struct PlannedDelivery {
+        let date: Date
+        let song: SongSuggestion?
+    }
+
+    private func publishDailyWidget(today: SongSuggestion, plan: [PlannedDelivery], platform: String) {
+        let startOfToday = Calendar.current.startOfDay(for: Date())
+        let coming = plan.compactMap { delivery in
+            delivery.song.map { (date: delivery.date, song: $0) }
+        }
+        WidgetPublisher.publish(
+            [(date: startOfToday, song: today)] + coming.filter { !Calendar.current.isDateInToday($0.date) },
+            platform: platform
+        )
+    }
+
+    private func upcomingPlannedSongs() -> [SongSuggestion] {
+        (WidgetStore.daily?.songs ?? [])
+            .filter { $0.date > Date() }
+            .map { SongSuggestion(title: $0.title, artist: $0.artist, message: $0.message) }
+    }
+
+    /// The song today's notification and the widget have already named, so the app
+    /// does not greet the listener with a different one.
+    func songAnnouncedToday() -> (song: SongSuggestion, language: String)? {
+        guard let state = WidgetStore.daily, let song = state.song(at: Date()),
+              song.date <= Date(), Calendar.current.isDateInToday(song.date) else { return nil }
+        return (
+            SongSuggestion(title: song.title, artist: song.artist, message: song.message),
+            state.isEnglish ? "en" : "tr"
+        )
+    }
+
+    private func enqueueDailyMusicPlan(_ plan: [PlannedDelivery], for profile: Profile, revision: Int) {
+        enqueueNotificationMutation { [weak self] in
+            guard let self, revision == self.dailyMusicScheduleRevision else { return }
+            let center = UNUserNotificationCenter.current()
+            let pendingRequests = await self.pendingNotificationRequests()
+            guard revision == self.dailyMusicScheduleRevision else { return }
+
+            let otherRequests = pendingRequests.filter { !self.isDailyMusicRequest($0.identifier) }
+            let availableSlots = max(1, 64 - otherRequests.count)
+            let requests = plan.prefix(availableSlots).map { delivery in
+                UNNotificationRequest(
+                    identifier: self.dailyMusicIdentifierPrefix + Self.notificationDateKey(delivery.date),
+                    content: self.dailyMusicContent(for: profile, at: delivery.date, suggestion: delivery.song),
+                    trigger: UNCalendarNotificationTrigger(
+                        dateMatching: Calendar.current.dateComponents(
+                            [.year, .month, .day, .hour, .minute],
+                            from: delivery.date
+                        ),
+                        repeats: false
+                    )
+                )
+            }
+
+            // Adding replaces the request of the same name. Only outdated names are
+            // removed, so nothing is lost if iOS suspends the app halfway.
+            let newIdentifiers = Set(requests.map(\.identifier))
+            let outdated = pendingRequests.map(\.identifier).filter {
+                self.isDailyMusicRequest($0) && !newIdentifiers.contains($0)
+            }
+            let removalCount = max(0, otherRequests.count + requests.count - 64)
+            let prioritizedRemovals = otherRequests.sorted {
+                self.removalPriority(for: $0.identifier) < self.removalPriority(for: $1.identifier)
+            }
+            center.removePendingNotificationRequests(
+                withIdentifiers: outdated + prioritizedRemovals.prefix(removalCount).map(\.identifier)
+            )
+
+            var schedulingError: Error?
+            for request in requests {
+                if let error = await self.addNotificationRequest(request) {
+                    schedulingError = error
+                    break
+                }
+            }
+            guard revision == self.dailyMusicScheduleRevision else { return }
+
+            if let schedulingError {
+                self.dailyMusicScheduledComponents = nil
+                self.dailyMusicScheduleStatus = .failed
+                print("Daily music notification scheduling failed: \(schedulingError)")
+            } else {
+                self.refreshDailyMusicScheduleStatus()
+            }
+        }
+    }
+
+    private func ensureDailyMusicFallback(for profile: Profile) {
+        let requestedComponents = Calendar.current.dateComponents([.hour, .minute], from: profile.wakeUpTime)
+        let revision = dailyMusicScheduleRevision
+
+        enqueueNotificationMutation { [weak self] in
+            guard let self, revision == self.dailyMusicScheduleRevision else { return }
+            let requests = await self.pendingNotificationRequests()
+            let dailyRequests = requests.filter { self.isDailyMusicRequest($0.identifier) }
+            let hasMatchingSchedule = dailyRequests.contains { request in
+                guard let trigger = request.trigger as? UNCalendarNotificationTrigger else { return false }
+                return trigger.dateComponents.hour == requestedComponents.hour
+                    && trigger.dateComponents.minute == requestedComponents.minute
+            }
+
+            if hasMatchingSchedule {
+                self.refreshDailyMusicScheduleStatus()
+                return
+            }
+
+            // A new time keeps the songs that are already planned.
+            if let today = self.songAnnouncedToday()?.song {
+                self.scheduleDailyMusicRotation(for: profile, dailySuggestion: today, additionalSuggestions: [])
+            } else {
+                self.scheduleGenericRepeatingDailyMusicNotification(for: profile)
+            }
+        }
+    }
+
+    private func scheduleGenericRepeatingDailyMusicNotification(for profile: Profile) {
+        registerNotificationCategories()
+        dailyMusicScheduleStatus = .checking
+        dailyMusicScheduleRevision += 1
+        let revision = dailyMusicScheduleRevision
+        let time = profile.wakeUpTime
         let request = UNNotificationRequest(
             identifier: dailyMusicIdentifier,
-            content: content,
-            trigger: trigger
+            content: dailyMusicContent(for: profile, at: time, suggestion: nil),
+            trigger: UNCalendarNotificationTrigger(
+                dateMatching: Calendar.current.dateComponents([.hour, .minute], from: time),
+                repeats: true
+            )
         )
 
         enqueueNotificationMutation { [weak self] in
             guard let self, revision == self.dailyMusicScheduleRevision else { return }
             let center = UNUserNotificationCenter.current()
             let requests = await self.pendingNotificationRequests()
-            guard revision == self.dailyMusicScheduleRevision else { return }
-
-            let otherRequests = requests.filter { $0.identifier != self.dailyMusicIdentifier }
-            let removalCount = max(0, otherRequests.count - 62)
-            let prioritizedRemovals = otherRequests.sorted {
-                self.removalPriority(for: $0.identifier) < self.removalPriority(for: $1.identifier)
-            }
-            let identifiersToRemove = [self.dailyMusicIdentifier]
-                + prioritizedRemovals.prefix(removalCount).map(\.identifier)
-
-            center.removePendingNotificationRequests(withIdentifiers: identifiersToRemove)
+            let oldDailyIdentifiers = requests
+                .filter { self.isDailyMusicRequest($0.identifier) }
+                .map(\.identifier)
+            center.removePendingNotificationRequests(withIdentifiers: oldDailyIdentifiers)
             let error = await self.addNotificationRequest(request)
             guard revision == self.dailyMusicScheduleRevision else { return }
 
             if let error {
                 self.dailyMusicScheduledComponents = nil
                 self.dailyMusicScheduleStatus = .failed
-                print("Daily music notification scheduling failed: \(error)")
+                print("Daily music fallback scheduling failed: \(error)")
             } else {
                 self.refreshDailyMusicScheduleStatus()
-                print("Daily music notification scheduled for \(components.hour ?? 0):\(components.minute ?? 0)")
             }
         }
+    }
+
+    private func isDailyMusicRequest(_ identifier: String) -> Bool {
+        identifier == dailyMusicIdentifier || identifier.hasPrefix(dailyMusicIdentifierPrefix)
+    }
+
+    private func nextDailyDeliveryDate(at time: Date, now: Date = Date()) -> Date {
+        let calendar = Calendar.current
+        let timeComponents = calendar.dateComponents([.hour, .minute], from: time)
+        var todayComponents = calendar.dateComponents([.year, .month, .day], from: now)
+        todayComponents.hour = timeComponents.hour
+        todayComponents.minute = timeComponents.minute
+        todayComponents.second = 0
+
+        if let today = calendar.date(from: todayComponents), today > now {
+            return today
+        }
+
+        return calendar.nextDate(
+            after: now,
+            matching: timeComponents,
+            matchingPolicy: .nextTime,
+            repeatedTimePolicy: .first,
+            direction: .forward
+        ) ?? now.addingTimeInterval(24 * 60 * 60)
+    }
+
+    nonisolated private static func notificationDateKey(_ date: Date) -> String {
+        String(Int(date.timeIntervalSince1970))
     }
 
     func refreshDailyMusicScheduleStatus() {
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
             center.getPendingNotificationRequests { requests in
-                let dailyRequest = requests.first { $0.identifier == self.dailyMusicIdentifier }
+                let dailyRequest = requests
+                    .filter { self.isDailyMusicRequest($0.identifier) }
+                    .sorted { lhs, rhs in
+                        let left = (lhs.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate()
+                        let right = (rhs.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate()
+                        return (left ?? .distantFuture) < (right ?? .distantFuture)
+                    }
+                    .first
                 let scheduledComponents = (dailyRequest?.trigger as? UNCalendarNotificationTrigger)?.dateComponents
 
                 Task { @MainActor in
@@ -312,12 +487,10 @@ class NotificationManager: NSObject, ObservableObject {
                 return
             }
 
-            let isEnglish = LanguageManager.shared.currentLanguage == "en"
             let content = self.dailyMusicContent(
-                greeting: "AuraTune",
-                suggestion: suggestion ?? self.storedDailySuggestion(),
-                platform: profile.platform,
-                isEnglish: isEnglish
+                for: profile,
+                at: Date(),
+                suggestion: suggestion ?? self.storedDailySuggestion()
             )
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false)
             let request = UNNotificationRequest(
@@ -332,7 +505,7 @@ class NotificationManager: NSObject, ObservableObject {
                     let requests = await self.pendingNotificationRequests()
                     let otherRequests = requests.filter {
                         $0.identifier != self.dailyMusicTestIdentifier
-                            && $0.identifier != self.dailyMusicIdentifier
+                            && !self.isDailyMusicRequest($0.identifier)
                     }
                     let removalCount = max(0, requests.count - 63)
                     let identifiersToRemove = [self.dailyMusicTestIdentifier]
@@ -352,10 +525,15 @@ class NotificationManager: NSObject, ObservableObject {
 
     func cancelDailyMusicNotification(forUserID userID: String? = nil) {
         dailyMusicScheduleRevision += 1
-        let identifiers = [dailyMusicIdentifier, dailyMusicTestIdentifier]
+        coverTask?.cancel()
+        WidgetPublisher.clearDaily()
         UserDefaults.standard.removeObject(forKey: storedDailySuggestionKey(for: userID))
         enqueueNotificationMutation {
             let center = UNUserNotificationCenter.current()
+            let pending = await self.pendingNotificationRequests()
+            let identifiers = pending
+                .filter { self.isDailyMusicRequest($0.identifier) }
+                .map(\.identifier) + [self.dailyMusicTestIdentifier]
             center.removePendingNotificationRequests(withIdentifiers: identifiers)
             center.removeDeliveredNotifications(withIdentifiers: identifiers)
             self.dailyMusicScheduledComponents = nil
@@ -397,35 +575,31 @@ class NotificationManager: NSObject, ObservableObject {
     }
 
     private func dailyMusicContent(
-        greeting: String,
-        suggestion: SongSuggestion?,
-        platform: String,
-        isEnglish: Bool
+        for profile: Profile,
+        at time: Date,
+        suggestion: SongSuggestion?
     ) -> UNMutableNotificationContent {
+        let isEnglish = LanguageManager.shared.currentLanguage == "en"
         let content = UNMutableNotificationContent()
-        content.title = isEnglish
-            ? "\(greeting) • Your Daily Song"
-            : "\(greeting) • Günün Şarkısı"
+        content.title = dailyMusicTitle(at: time, name: profile.name, isEnglish: isEnglish)
+        var userInfo = ["notificationType": "daily_music", "platform": profile.platform]
 
         if let suggestion {
-            content.subtitle = "\(suggestion.title) • \(suggestion.artist)"
+            content.subtitle = "\(suggestion.title) · \(suggestion.artist)"
             content.body = suggestion.message
-            content.userInfo = [
-                "notificationType": "daily_music",
-                "title": suggestion.title,
-                "artist": suggestion.artist,
-                "platform": platform
-            ]
+            userInfo["title"] = suggestion.title
+            userInfo["artist"] = suggestion.artist
+            if let cover = WidgetPublisher.coverURL(for: suggestion),
+               let attachment = NotificationArt.attachment(copying: cover) {
+                content.attachments = [attachment]
+            }
         } else {
             content.body = isEnglish
-                ? "Your personalized song is waiting in AuraTune."
-                : "Sana özel günün şarkısı AuraTune'da seni bekliyor."
-            content.userInfo = [
-                "notificationType": "daily_music",
-                "platform": platform
-            ]
+                ? "Open AuraTune and meet the song chosen for you today. 🎧"
+                : "AuraTune'u aç, bugün senin için seçilen şarkıyla tanış. 🎧"
         }
 
+        content.userInfo = userInfo
         content.sound = dailyMusicNotificationSound()
         content.categoryIdentifier = NotificationCategory.dailyMusic
         content.threadIdentifier = "daily-music"
@@ -637,78 +811,93 @@ class NotificationManager: NSObject, ObservableObject {
 
     // MARK: - Water Reminders
 
-    func scheduleWaterReminders(
-        startTime: Date,
-        endTime: Date,
-        intervalMinutes: Int,
-        dailyGoalLiters: Double,
-        messages: [String] = [],
-        glassesToday: Int = 0,
-        showsGoalProgress: Bool = false
-    ) {
+    /// Everything the water notifications depend on. While it stays the same, the ones
+    /// already waiting are kept instead of being written again at every app start.
+    private struct WaterPlanSignature: Equatable {
+        let minutes: [Int]
+        let goal: Double
+        let messages: [String]
+        let isEnglish: Bool
+        let day: Date
+    }
+
+    func scheduleWaterReminders(minutes: [Int], dailyGoalLiters: Double, messages: [String]) {
         registerNotificationCategories()
-        cancelWaterReminders()
         let isEnglish = LanguageManager.shared.currentLanguage == "en"
-        let validatedMessages = sanitizeWaterMessages(
-            messages,
+        let signature = WaterPlanSignature(
+            minutes: minutes,
+            goal: dailyGoalLiters,
+            messages: messages,
             isEnglish: isEnglish,
-            dailyGoalLiters: dailyGoalLiters
+            day: Calendar.current.startOfDay(for: Date())
         )
-        let effectiveInterval = max(15, intervalMinutes)
+        let identifiers = minutes.map(waterIdentifier)
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: allWaterReminderIdentifiers())
 
-        let calendar = Calendar.current
-        let startComps = calendar.dateComponents([.hour, .minute], from: startTime)
-        let endComps = calendar.dateComponents([.hour, .minute], from: endTime)
-        let startTotal = (startComps.hour ?? 8) * 60 + (startComps.minute ?? 0)
-        let endTotal = (endComps.hour ?? 22) * 60 + (endComps.minute ?? 0)
-
-        var slotMinutes: [Int] = []
-        var current = startTotal
-        while current <= endTotal {
-            slotMinutes.append(current)
-            current += effectiveInterval
+        guard signature != waterPlan else {
+            // They may be missing after all: without permission iOS accepts none.
+            Task { @MainActor in
+                let pending = Set(await pendingNotificationRequests().map(\.identifier))
+                guard signature == waterPlan, !pending.isSuperset(of: identifiers) else { return }
+                addWaterReminders(signature)
+            }
+            return
         }
+        waterPlan = signature
+        addWaterReminders(signature)
+    }
 
-        let scheduledMessages = makeWaterMessageSchedule(
-            slotHours: slotMinutes.map { $0 / 60 },
-            aiMessages: validatedMessages,
-            isEnglish: isEnglish,
-            dailyGoalLiters: dailyGoalLiters
+    private func addWaterReminders(_ plan: WaterPlanSignature) {
+        let center = UNUserNotificationCenter.current()
+        // Adding replaces the reminder of the same name; only unused names have to go.
+        let used = Set(plan.minutes.map(waterIdentifier))
+        center.removePendingNotificationRequests(
+            withIdentifiers: allWaterReminderIdentifiers().filter { !used.contains($0) }
         )
 
-        for (index, totalMinutes) in slotMinutes.enumerated() {
-            let hour = totalMinutes / 60
-            let minute = totalMinutes % 60
+        let texts = makeWaterMessageSchedule(
+            slotHours: plan.minutes.map { $0 / 60 },
+            aiMessages: sanitizeWaterMessages(
+                plan.messages,
+                isEnglish: plan.isEnglish,
+                dailyGoalLiters: plan.goal
+            ),
+            isEnglish: plan.isEnglish,
+            dailyGoalLiters: plan.goal
+        )
 
-            let content = UNMutableNotificationContent()
-            content.title = waterReminderTitle(hour: hour, index: index, isEnglish: isEnglish)
-            let baseMessage = scheduledMessages[index]
-            content.body = waterReminderMessage(
-                baseMessage: baseMessage,
-                isEnglish: isEnglish,
-                dailyGoalLiters: dailyGoalLiters,
-                glassesToday: glassesToday,
-                showsGoalProgress: showsGoalProgress,
-                variationIndex: index
+        for (index, minute) in plan.minutes.enumerated() {
+            let content = waterContent(
+                title: waterReminderTitle(hour: minute / 60, index: index, isEnglish: plan.isEnglish),
+                body: texts[index],
+                hour: minute / 60
             )
-
-            content.sound = waterNotificationSound()
-            content.categoryIdentifier = NotificationCategory.water
-            content.userInfo = ["notificationType": "water"]
-
-            var comps = DateComponents()
-            comps.hour = hour
-            comps.minute = minute
-
-            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
-            let request = UNNotificationRequest(
-                identifier: String(format: "water_%02d_%02d", hour, minute),
+            let trigger = UNCalendarNotificationTrigger(
+                dateMatching: DateComponents(hour: minute / 60, minute: minute % 60),
+                repeats: true
+            )
+            center.add(UNNotificationRequest(
+                identifier: waterIdentifier(minute),
                 content: content,
                 trigger: trigger
-            )
-            UNUserNotificationCenter.current().add(request)
+            ))
         }
-        print("Scheduled \(slotMinutes.count) water reminders every \(effectiveInterval) min.")
+    }
+
+    private func waterContent(title: String, body: String, hour: Int) -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = waterNotificationSound()
+        content.categoryIdentifier = NotificationCategory.water
+        content.threadIdentifier = "water"
+        content.userInfo = ["notificationType": "water"]
+        content.attachments = [NotificationArt.water(.init(hour: hour))].compactMap { $0 }
+        return content
+    }
+
+    private func waterIdentifier(_ minute: Int) -> String {
+        String(format: "water_%02d_%02d", minute / 60, minute % 60)
     }
 
     private enum WaterMessagePeriod {
@@ -803,50 +992,6 @@ class NotificationManager: NSObject, ObservableObject {
                 : ["💧 Akşam Yudumu", "🌙 Nazik Bir Hatırlatma", "✨ Günü Ferah Tamamla"]
         }
         return titles[index % titles.count]
-    }
-
-    private func waterReminderMessage(
-        baseMessage: String,
-        isEnglish: Bool,
-        dailyGoalLiters: Double,
-        glassesToday: Int,
-        showsGoalProgress: Bool,
-        variationIndex: Int
-    ) -> String {
-        guard showsGoalProgress else { return baseMessage }
-
-        let goalGlasses = max(1, Int((dailyGoalLiters / 0.25).rounded()))
-        let remaining = max(0, goalGlasses - glassesToday)
-        if remaining == 0 {
-            let completed = isEnglish
-                ? [
-                    "Today's goal is complete. Sip whenever you feel you need it.",
-                    "Goal reached for today. Anything more is simply a gentle extra.",
-                    "You completed today's plan. Keep your glass nearby if you like."
-                ]
-                : [
-                    "Bugünkü hedef tamam. İhtiyaç duydukça yudumlamaya devam edebilirsin.",
-                    "Hedefe ulaştın. Bundan sonrası yalnızca nazik bir ek.",
-                    "Bugünün planı tamamlandı. Dilersen bardağını yanında tut."
-                ]
-            return completed[variationIndex % completed.count]
-        }
-
-        let progressOptions = isEnglish
-            ? [
-                "\(remaining) glasses remain for today's goal.",
-                "You're \(remaining) glasses away from today's plan.",
-                "Just \(remaining) more glasses to complete today's rhythm.",
-                "Today's plan has room for \(remaining) more glasses."
-            ]
-            : [
-                "Bugünkü hedefe \(remaining) bardak kaldı.",
-                "Günün planını tamamlamana \(remaining) bardak var.",
-                "Bugünkü ritim için yalnızca \(remaining) bardak daha.",
-                "Günün planında \(remaining) bardaklık yer kaldı."
-            ]
-        let progress = progressOptions[variationIndex % progressOptions.count]
-        return "\(baseMessage) \(progress)"
     }
 
     private func orderedUniqueMessages(_ messages: [String]) -> [String] {
@@ -1060,25 +1205,30 @@ class NotificationManager: NSObject, ObservableObject {
     }
 
     func cancelWaterReminders() {
+        waterPlan = nil
         let ids = allWaterReminderIdentifiers()
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+        cancelWaterSnooze()
+    }
+
+    /// A glass was logged, so the postponed reminder has nothing left to say.
+    func cancelWaterSnooze() {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [waterSnoozeIdentifier])
+        center.removeDeliveredNotifications(withIdentifiers: [waterSnoozeIdentifier])
     }
 
     private func allWaterReminderIdentifiers() -> [String] {
-        var ids: [String] = []
-        ids.reserveCapacity(24 * 60)
-        for hour in 0..<24 {
-            for minute in 0..<60 {
-                ids.append(String(format: "water_%02d_%02d", hour, minute))
-            }
-        }
-        return ids
+        (0..<24 * 60).map(waterIdentifier)
     }
 
     // MARK: - Medicine Reminders
 
     func scheduleMedicineReminders(_ medicine: MedicineReminder) {
+        // Adding replaces the reminder of the same name; only names that are no
+        // longer used have to go.
+        cancelMedicineReminders(id: medicine.id, keepingFirst: medicine.times.count)
         registerNotificationCategories()
         let isEnglish = LanguageManager.shared.currentLanguage == "en"
         let calendar = Calendar.current
@@ -1103,14 +1253,11 @@ class NotificationManager: NSObject, ObservableObject {
         }
     }
 
-    func cancelMedicineReminders(id: UUID) {
-        UNUserNotificationCenter.current().getPendingNotificationRequests { requests in
-            let prefix = "medicine_\(id.uuidString)"
-            let ids = requests
-                .filter { $0.identifier.hasPrefix(prefix) }
-                .map { $0.identifier }
-            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
-        }
+    func cancelMedicineReminders(id: UUID, keepingFirst count: Int = 0) {
+        // By name, not from the pending list: that answers later, when the same reminders
+        // may already have been added again. iOS keeps at most 64 requests.
+        let ids = (count..<max(count, 64)).map { "medicine_\(id.uuidString)_\($0)" }
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
     }
 }
 
@@ -1125,17 +1272,17 @@ extension NotificationManager: UNUserNotificationCenterDelegate {
 
         if categoryID == NotificationCategory.water {
             publishPrompt(from: content, type: .water, origin: .foregroundDelivery)
-            completionHandler([.banner, .sound])
+            completionHandler([.banner, .list, .sound])
             return
         }
 
         if categoryID == NotificationCategory.medicine {
             publishPrompt(from: content, type: .medicine, origin: .foregroundDelivery)
-            completionHandler([.banner, .sound])
+            completionHandler([.banner, .list, .sound])
             return
         }
 
-        completionHandler([.banner, .sound])
+        completionHandler([.banner, .list, .sound])
     }
     
     // Handle tapping on the notification
@@ -1146,6 +1293,14 @@ extension NotificationManager: UNUserNotificationCenterDelegate {
         let categoryID = response.notification.request.content.categoryIdentifier
         let actionID = response.actionIdentifier
         let content = response.notification.request.content
+
+        if SocialManager.shared.handles(content.userInfo) {
+            Task { @MainActor in
+                await SocialManager.shared.handleNotification(action: actionID, userInfo: content.userInfo)
+                completionHandler()
+            }
+            return
+        }
 
         // User tapped the notification itself (not an action button)
         if actionID == UNNotificationDefaultActionIdentifier {
@@ -1165,12 +1320,9 @@ extension NotificationManager: UNUserNotificationCenterDelegate {
         if categoryID == NotificationCategory.water {
             Task { @MainActor in
                 if actionID == WaterAction.drank {
-                    RemindersManager.shared.handleWaterNotificationAction(didDrink: true)
+                    RemindersManager.shared.logGlass()
                 } else if actionID == WaterAction.snooze {
-                    self.scheduleWaterSnooze(from: content)
-                    RemindersManager.shared.handleWaterNotificationAction(didDrink: false)
-                } else if actionID == WaterAction.skipped {
-                    RemindersManager.shared.handleWaterNotificationAction(didDrink: false)
+                    await self.snoozeWaterReminder(title: content.title, body: content.body)
                 }
                 completionHandler()
             }
@@ -1204,24 +1356,15 @@ extension NotificationManager: UNUserNotificationCenterDelegate {
         completionHandler()
     }
 
-    func handleForegroundWaterAction(didDrink: Bool) {
-        Task { @MainActor in
-            RemindersManager.shared.handleWaterNotificationAction(didDrink: didDrink)
-            foregroundPrompt = nil
-        }
+    func handleForegroundWaterDrunk() {
+        RemindersManager.shared.logGlass()
+        foregroundPrompt = nil
     }
 
     func snoozeForegroundWaterReminder() {
         guard let prompt = foregroundPrompt, prompt.type == .water else { return }
-        scheduleWaterSnooze(
-            title: prompt.title,
-            body: prompt.body,
-            userInfo: ["notificationType": "water"]
-        )
-        Task { @MainActor in
-            RemindersManager.shared.handleWaterNotificationAction(didDrink: false)
-            foregroundPrompt = nil
-        }
+        foregroundPrompt = nil
+        Task { await snoozeWaterReminder(title: prompt.title, body: prompt.body) }
     }
 
     func handleForegroundMedicineAction(tookMedicine: Bool) {
@@ -1237,55 +1380,33 @@ extension NotificationManager: UNUserNotificationCenterDelegate {
         }
     }
 
-    private func scheduleWaterSnooze(from content: UNNotificationContent) {
-        scheduleWaterSnooze(
-            title: content.title,
-            body: content.body,
-            userInfo: content.userInfo
+    /// One name for all of them: postponing twice still rings once.
+    private func snoozeWaterReminder(title: String, body: String) async {
+        let due = Date().addingTimeInterval(15 * 60)
+        let content = waterContent(
+            title: title,
+            body: body,
+            hour: Calendar.current.component(.hour, from: due)
         )
-    }
-
-    private func scheduleWaterSnooze(
-        title: String,
-        body: String,
-        userInfo: [AnyHashable: Any]
-    ) {
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = waterNotificationSound()
-        content.categoryIdentifier = NotificationCategory.water
-        content.userInfo = userInfo
-
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 15 * 60, repeats: false)
-        let request = UNNotificationRequest(
-            identifier: "water_snooze_\(UUID().uuidString)",
+        _ = await addNotificationRequest(UNNotificationRequest(
+            identifier: waterSnoozeIdentifier,
             content: content,
-            trigger: trigger
-        )
-        UNUserNotificationCenter.current().add(request)
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 15 * 60, repeats: false)
+        ))
     }
-    
+
     private func openMusicFromNotification(_ userInfo: [AnyHashable: Any]) {
         guard let title = userInfo["title"] as? String,
               let artist = userInfo["artist"] as? String,
               let platform = userInfo["platform"] as? String else { return }
 
         Task {
-            let resolved = await MusicPlaybackResolver.shared.resolvePlaybackURLs(
-                title: title,
-                artist: artist,
-                platform: platform
+            // The service may have been changed since the notification was planned.
+            let current = FirebaseManager.shared.userProfile?.platform ?? platform
+            await SongPlayback.open(
+                SongSuggestion(title: title, artist: artist, message: ""),
+                on: MusicPlatform(profileValue: current)
             )
-
-            if let appURL = resolved.appURL, UIApplication.shared.canOpenURL(appURL) {
-                await UIApplication.shared.open(appURL)
-                return
-            }
-
-            if let webURL = resolved.webURL {
-                await UIApplication.shared.open(webURL)
-            }
         }
     }
 }

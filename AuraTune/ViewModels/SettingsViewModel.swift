@@ -47,7 +47,7 @@ class SettingsViewModel: ObservableObject {
             || selectedPlatform != originalPlatform
             || selectedSongLanguage != originalSongLanguage
             || selectedGenres != originalGenres
-            || abs(wakeUpTime.timeIntervalSince(originalTime)) > 60
+            || !Calendar.current.isDate(wakeUpTime, equalTo: originalTime, toGranularity: .minute)
     }
     
     func toggleGenre(_ genre: String) {
@@ -74,12 +74,12 @@ class SettingsViewModel: ObservableObject {
 
         try await FirebaseManager.shared.saveProfile(updatedProfile)
 
-        // Reset originals after save
-        originalName = userName
-        originalTime = wakeUpTime
-        originalGenres = selectedGenres
-        originalPlatform = selectedPlatform
-        originalSongLanguage = selectedSongLanguage
-        hasChanges = false
+        // What was sent, not what the fields hold by now.
+        originalName = updatedProfile.name
+        originalTime = updatedProfile.wakeUpTime
+        originalGenres = Set(updatedProfile.genres)
+        originalPlatform = updatedProfile.platform
+        originalSongLanguage = updatedProfile.songLanguage
+        checkChanges()
     }
 }

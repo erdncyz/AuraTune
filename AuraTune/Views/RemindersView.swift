@@ -1,166 +1,640 @@
 import SwiftUI
 
-// MARK: - RemindersView (Root)
+// MARK: - Reminders tab
+
 struct RemindersView: View {
     @EnvironmentObject var languageManager: LanguageManager
-    @EnvironmentObject var remindersManager: RemindersManager
+    @EnvironmentObject private var remindersManager: RemindersManager
+    @EnvironmentObject private var router: AppRouter
     @State private var selectedTab: ReminderTab = .water
-
-    var isEnglish: Bool { languageManager.currentLanguage == "en" }
+    /// Kept here, so unsaved edits survive a look at the medicines or another tab.
+    @State private var waterDraft = RemindersManager.shared.waterSettings
 
     enum ReminderTab { case water, medicine }
 
-    private var selectedTabColor: Color {
-        if selectedTab == .water {
-            return .auraTertiary
+    private var isEnglish: Bool { languageManager.currentLanguage == "en" }
+    private var isWater: Bool { selectedTab == .water }
+
+    private var subtitle: String {
+        if isWater {
+            return isEnglish ? "Hydration, on your schedule" : "Su hedefin, senin programın"
         }
-        return .auraPrimary
+        return isEnglish ? "Your medicine schedule at a glance" : "İlaç programın tek bakışta"
+    }
+
+    private var segments: [AuraSegment<ReminderTab>] {
+        [
+            AuraSegment(
+                value: ReminderTab.water,
+                title: isEnglish ? "Water" : "Su",
+                systemImage: "drop.fill"
+            ),
+            AuraSegment(
+                value: ReminderTab.medicine,
+                title: isEnglish ? "Medicine" : "İlaç",
+                systemImage: "pills.fill"
+            )
+        ]
     }
 
     var body: some View {
-        NavigationStack {
-            AuraFixedHeaderLayout {
-                remindersHero
-            } content: {
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 0) {
-                        segmentPicker
-                            .padding(.horizontal, AuraMetrics.pagePadding)
-                            .padding(.top, 20)
-                            .padding(.bottom, 4)
-                            .auraContentColumn()
-
-                        if selectedTab == .water {
-                            WaterReminderSection(isEnglish: isEnglish)
-                                .transition(.asymmetric(
-                                    insertion: .move(edge: .leading).combined(with: .opacity),
-                                    removal: .move(edge: .trailing).combined(with: .opacity)
-                                ))
-                        } else {
-                            MedicineReminderSection(isEnglish: isEnglish)
-                                .transition(.asymmetric(
-                                    insertion: .move(edge: .trailing).combined(with: .opacity),
-                                    removal: .move(edge: .leading).combined(with: .opacity)
-                                ))
-                        }
-                        Spacer(minLength: 40)
-                    }
-                }
-            }
-            .navigationBarHidden(true)
-        }
-    }
-
-    // MARK: - Hero
-    private var remindersHero: some View {
-        AuraPageHeader(
+        AuraScreen(
             eyebrow: isEnglish ? "Daily care" : "Günlük bakım",
             title: isEnglish ? "Reminders" : "Hatırlatıcılar",
-            subtitle: selectedTab == .water
-                ? (isEnglish ? "Hydration, on your schedule" : "Su hedefin, senin programın")
-                : (isEnglish ? "Your medicine schedule at a glance" : "İlaç programın tek bakışta"),
-            icon: selectedTab == .water ? "drop.fill" : "pills.fill",
-            accent: selectedTabColor
-        )
-    }
-
-    // MARK: - Segment Picker
-    private var segmentPicker: some View {
-        HStack(spacing: 0) {
-            tabButton(
-                title: isEnglish ? "Water" : "Su",
-                icon: "drop.fill",
-                tab: .water
+            subtitle: subtitle,
+            palette: isWater ? AuraPalette.ocean : AuraPalette.violet,
+            spacing: 24
+        ) {
+            AuraSegmentedControl(
+                selection: $selectedTab,
+                segments: segments,
+                tint: isWater ? Color.auraWater : Color.auraMedicine
             )
-            tabButton(
-                title: isEnglish ? "Medicine" : "İlaç",
-                icon: "pills.fill",
-                tab: .medicine
-            )
-        }
-        .padding(4)
-        .background(Color.auraOutline.opacity(0.45))
-        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.controlRadius, style: .continuous))
-    }
 
-    private func tabButton(title: String, icon: String, tab: ReminderTab) -> some View {
-        let isSelected = selectedTab == tab
-
-        return Button {
-            withAnimation(.easeOut(duration: 0.2)) {
-                selectedTab = tab
+            if isWater {
+                WaterReminderSection(isEnglish: isEnglish, draftSettings: $waterDraft)
+                    .transition(sectionTransition(drift: -16))
+            } else {
+                MedicineReminderSection(isEnglish: isEnglish)
+                    .transition(sectionTransition(drift: 16))
             }
-        } label: {
-            Label(title, systemImage: icon)
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(isSelected ? selectedTabColor : .auraTextSecondary)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: 44)
-                .background(isSelected ? Color.auraSurfaceElevated : Color.clear)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .shadow(color: isSelected ? Color.auraDeepAccent.opacity(0.07) : .clear, radius: 4, y: 2)
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .onChange(of: router.waterRequests) { _, _ in selectedTab = .water }
+        // A plan that arrives from the account replaces the draft, unless it was edited.
+        .onChange(of: WaterPlan(remindersManager.waterSettings)) { old, _ in
+            if WaterPlan(waterDraft) == old {
+                waterDraft = remindersManager.waterSettings
+            }
+        }
+    }
+
+    /// A cross-fade with a slight drift from the side of the chosen segment.
+    private func sectionTransition(drift: CGFloat) -> AnyTransition {
+        .asymmetric(
+            insertion: .opacity.combined(with: .offset(x: drift)),
+            removal: .opacity
+        )
     }
 }
 
-// MARK: - Water Reminder Section
+// MARK: - Water
+
 struct WaterReminderSection: View {
     let isEnglish: Bool
+    @Binding var draftSettings: WaterSettings
     @EnvironmentObject var remindersManager: RemindersManager
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var colorScheme
 
-    @State private var draftSettings: WaterSettings = WaterSettings()
     @State private var showSaved: Bool = false
     @State private var isLoadingMotivations: Bool = false
-    @State private var shopFeedback: String? = nil
     @State private var showUndoBanner: Bool = false
-    @State private var lastWaterSnapshot: (settings: WaterSettings, rewards: WaterRewardState)?
+    @State private var lastLog: (before: ReminderSnapshot, after: ReminderSnapshot)?
     @State private var undoDismissTask: Task<Void, Never>?
 
-    let intervalOptions = [15, 30, 45, 60, 90, 120, 180, 240]
+    /// Grows with Dynamic Type; capped where the ring is drawn so it always fits.
+    @ScaledMetric(relativeTo: .largeTitle) private var ringDiameter: CGFloat = 196
 
-    func intervalLabel(_ min: Int) -> String {
-        switch min {
-        case 60: return isEnglish ? "Every 1 hr" : "Her 1 saat"
-        case 90: return isEnglish ? "Every 1.5 hr" : "Her 1,5 saat"
-        case 120: return isEnglish ? "Every 2 hr" : "Her 2 saat"
-        case 180: return isEnglish ? "Every 3 hr" : "Her 3 saat"
-        case 240: return isEnglish ? "Every 4 hr" : "Her 4 saat"
-        default:
-            return isEnglish ? "Every \(min) min" : "Her \(min) dk"
+    private let intervalOptions = [15, 30, 45, 60, 90, 120, 180, 240]
+    private let goalRange: ClosedRange<Double> = 1.0...4.5
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            todayHero
+            planSection
+            widgetSection
         }
     }
 
-    var progressFraction: Double {
+    // MARK: - Derived state
+
+    /// What was drunk comes from the manager and the goal from the draft, so
+    /// the hero previews a new goal while the slider moves.
+    private var progressFraction: Double {
         guard draftSettings.dailyGoalLiters > 0 else { return 0 }
         return min(remindersManager.waterSettings.litersToday / draftSettings.dailyGoalLiters, 1.0)
     }
 
+    private var isGoalReached: Bool {
+        remindersManager.waterSettings.litersToday >= draftSettings.dailyGoalLiters
+    }
+
     private var hasUnsavedChanges: Bool {
-        let saved = remindersManager.waterSettings
-        return draftSettings.isEnabled != saved.isEnabled
-            || draftSettings.intervalMinutes != saved.intervalMinutes
-            || abs(draftSettings.dailyGoalLiters - saved.dailyGoalLiters) > 0.001
-            || minuteOfDay(draftSettings.startTime) != minuteOfDay(saved.startTime)
-            || minuteOfDay(draftSettings.endTime) != minuteOfDay(saved.endTime)
+        WaterPlan(draftSettings) != WaterPlan(remindersManager.waterSettings)
     }
 
     private var needsInitialSave: Bool {
         !remindersManager.hasSavedWaterSettings
     }
 
+    /// Reminders are laid out from the start time up to the end time, so a
+    /// range that runs backwards leaves nothing to schedule.
+    private var endsBeforeStart: Bool {
+        let plan = WaterPlan(draftSettings)
+        return plan.endMinute < plan.startMinute
+    }
+
+    /// From this text size on, a button or figure beside a sentence leaves no
+    /// room for its words, so it goes below them.
+    private var needsStackedRows: Bool { dynamicTypeSize >= .xxxLarge }
+
+    // MARK: - Formatting
+
+    /// Quarter-litre amounts in the app's language: 2, 2.5, 2.25 (2,25 in Turkish).
+    private func litres(_ value: Double, minimumFractionDigits: Int = 0) -> String {
+        value.formatted(
+            .number
+                .precision(.fractionLength(minimumFractionDigits...2))
+                .locale(Locale(identifier: isEnglish ? "en" : "tr"))
+        )
+    }
+
+    private var percentText: String {
+        let percent = Int((progressFraction * 100).rounded())
+        return isEnglish ? "\(percent)%" : "%\(percent)"
+    }
+
+    private func intervalLabel(_ minutes: Int) -> String {
+        switch minutes {
+        case 60: return isEnglish ? "Every 1 hr" : "Her 1 saat"
+        case 90: return isEnglish ? "Every 1.5 hr" : "Her 1,5 saat"
+        case 120: return isEnglish ? "Every 2 hr" : "Her 2 saat"
+        case 180: return isEnglish ? "Every 3 hr" : "Her 3 saat"
+        case 240: return isEnglish ? "Every 4 hr" : "Her 4 saat"
+        default:
+            return isEnglish ? "Every \(minutes) min" : "Her \(minutes) dk"
+        }
+    }
+
+    private func shortIntervalLabel(_ minutes: Int) -> String {
+        guard minutes >= 60 else {
+            return isEnglish ? "\(minutes) min" : "\(minutes) dk"
+        }
+        let hours = (Double(minutes) / 60).formatted(
+            .number.locale(Locale(identifier: isEnglish ? "en_US" : "tr_TR"))
+        )
+        return isEnglish ? "\(hours) hr" : "\(hours) saat"
+    }
+
+    // MARK: - Today
+
+    private var todayHero: some View {
+        VStack(spacing: 0) {
+            AuraOnAuraBadge(
+                text: isEnglish ? "Today's progress" : "Bugünkü ilerleme",
+                systemImage: "drop.fill"
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            progressRing
+                .padding(.top, 20)
+
+            progressSummary
+                .padding(.top, 18)
+
+            logButton
+                .padding(.top, 22)
+
+            if showUndoBanner {
+                undoRow
+                    .padding(.top, 12)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity)
+        .background {
+            ZStack {
+                AuraBackdrop(palette: .ocean, animated: true)
+                AuraLegibilityScrim()
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 32, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.18), radius: 24, y: 14)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var progressRing: some View {
+        let side = min(ringDiameter, 232)
+
+        return ZStack {
+            AuraProgressRing(
+                progress: progressFraction,
+                lineWidth: 14,
+                colors: [Color.white, Color(rgb: 0x9BE7F2)],
+                track: Color.white.opacity(0.18)
+            )
+
+            VStack(spacing: 2) {
+                Text(percentText)
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.80))
+                    .contentTransition(.numericText())
+
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(litres(remindersManager.waterSettings.litersToday))
+                        .font(.auraNumeral(.largeTitle))
+                        .contentTransition(.numericText())
+                    Text(verbatim: "L")
+                        .font(.title3.weight(.semibold))
+                }
+                .foregroundStyle(.white)
+
+                Text(goalText)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.84))
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .padding(.horizontal, 30)
+            // The ring stops growing at some point; its figures stop with it.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        }
+        .frame(width: side, height: side)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(isEnglish ? "Water today" : "Bugün içilen su")
+        .accessibilityValue(progressDescription)
+    }
+
+    private var goalText: String {
+        let goal = litres(draftSettings.dailyGoalLiters)
+        return isEnglish ? "Goal \(goal) L" : "Hedef \(goal) L"
+    }
+
+    private var progressDescription: String {
+        let drunk = litres(remindersManager.waterSettings.litersToday)
+        let goal = litres(draftSettings.dailyGoalLiters)
+        let percent = Int((progressFraction * 100).rounded())
+        return isEnglish
+            ? "\(drunk) of \(goal) litres, \(percent) percent"
+            : "\(drunk) litre içildi, hedef \(goal) litre, yüzde \(percent)"
+    }
+
+    private var progressSummary: some View {
+        VStack(spacing: 4) {
+            if isGoalReached {
+                Label(
+                    isEnglish ? "Daily goal achieved" : "Günlük hedefe ulaştın",
+                    systemImage: "sparkles"
+                )
+                .font(.headline)
+                .foregroundStyle(.white)
+            } else {
+                Text(remainingText)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .contentTransition(.numericText())
+            }
+
+            Text(glassesText)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.84))
+                .contentTransition(.numericText())
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var remainingText: String {
+        let remaining = max(draftSettings.dailyGoalLiters - remindersManager.waterSettings.litersToday, 0)
+        return isEnglish ? "\(litres(remaining)) L to go" : "\(litres(remaining)) L kaldı"
+    }
+
+    private var glassesText: String {
+        let glasses = remindersManager.waterSettings.glassesToday
+        let goal = draftSettings.dailyGoalGlasses
+        return isEnglish ? "\(glasses) of \(goal) glasses" : "\(glasses) / \(goal) bardak"
+    }
+
+    private var logButton: some View {
+        Button(action: logGlass) {
+            Label(isEnglish ? "Log a glass" : "Bir bardak içtim", systemImage: "plus.circle.fill")
+        }
+        .buttonStyle(AuraOnAuraButtonStyle())
+        .disabled(remindersManager.waterSettings.glassesToday
+            // The saved goal: the draft does not count until it is saved.
+            >= remindersManager.waterSettings.maximumGlasses)
+    }
+
+    private var undoRow: some View {
+        let layout = needsStackedRows
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 10))
+
+        return layout {
+            Text(isEnglish
+                 ? "Logged. Tap undo if this was accidental."
+                 : "Kaydedildi. Yanlışlıkla bastıysan geri al.")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white.opacity(0.92))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button(action: undoLastGlass) {
+                Label(isEnglish ? "Undo" : "Geri al", systemImage: "arrow.uturn.backward")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 36)
+                    .background(Color.white.opacity(0.22), in: Capsule())
+                    .frame(minHeight: AuraLayout.minTap)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(AuraPressStyle(scale: 0.94))
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 10)
+        .padding(.vertical, 4)
+        .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+        }
+    }
+
+    private func logGlass() {
+        AuraHaptics.success()
+
+        // First, so that undo cannot bring yesterday's glasses back.
+        remindersManager.resetGlassesIfNewDay()
+        let before = remindersManager.current
+
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+            remindersManager.logGlass()
+            showUndoBanner = true
+        }
+        lastLog = (before, remindersManager.current)
+
+        undoDismissTask?.cancel()
+        undoDismissTask = Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation {
+                    showUndoBanner = false
+                }
+                lastLog = nil
+            }
+        }
+    }
+
+    private func undoLastGlass() {
+        guard let lastLog else { return }
+        AuraHaptics.tap()
+
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            remindersManager.undoGlass(before: lastLog.before, after: lastLog.after)
+            showUndoBanner = false
+        }
+        undoDismissTask?.cancel()
+        self.lastLog = nil
+    }
+
+    // MARK: - Plan
+
+    private var planSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            AuraSectionHeader(
+                // The same word in both languages.
+                eyebrow: "Plan",
+                title: isEnglish ? "When should we remind you?" : "Ne zaman hatırlatalım?"
+            )
+
+            planCard
+        }
+        .padding(.top, 8)
+    }
+
+    private var planCard: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            reminderToggle
+
+            if draftSettings.isEnabled {
+                planDetails
+                    .transition(.opacity)
+            }
+
+            saveButton
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .auraCard()
+    }
+
+    private var reminderToggle: some View {
+        AuraSettingRow(
+            systemImage: "bell.badge.fill",
+            tint: .auraWater,
+            title: isEnglish ? "Water reminders" : "Su hatırlatıcısı",
+            subtitle: isEnglish
+                ? "Regular nudges during your active hours"
+                : "Aktif saatlerinde düzenli bildirimler",
+            stacksControl: true
+        ) {
+            Toggle(
+                isEnglish ? "Water reminders" : "Su hatırlatıcısı",
+                isOn: $draftSettings.isEnabled.animation(.spring(response: 0.36, dampingFraction: 0.86))
+            )
+            .labelsHidden()
+            .tint(.auraWater)
+        }
+    }
+
+    private var planDetails: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            AuraDivider()
+            intervalPicker
+            AuraDivider()
+            activeHours
+            AuraDivider()
+            goalPicker
+            motivationStatus
+        }
+    }
+
+    private var intervalPicker: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            AuraFieldLabel(text: isEnglish ? "Reminder interval" : "Hatırlatma aralığı")
+
+            if dynamicTypeSize.isAccessibilitySize {
+                AuraFlowLayout(spacing: 8) {
+                    ForEach(intervalOptions, id: \.self) { minutes in
+                        AuraChip(
+                            title: intervalLabel(minutes),
+                            isSelected: draftSettings.intervalMinutes == minutes,
+                            tint: .auraWater
+                        ) {
+                            selectInterval(minutes)
+                        }
+                    }
+                }
+            } else {
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
+                    spacing: 8
+                ) {
+                    ForEach(intervalOptions, id: \.self, content: intervalTile)
+                }
+            }
+        }
+    }
+
+    /// Two even rows of four. The field's own label already says "interval",
+    /// so a tile only carries the time; VoiceOver still hears the full phrase.
+    private func intervalTile(_ minutes: Int) -> some View {
+        let isSelected = draftSettings.intervalMinutes == minutes
+
+        return Button {
+            selectInterval(minutes)
+        } label: {
+            Text(shortIntervalLabel(minutes))
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .foregroundStyle(isSelected ? Color.auraWater.auraReadableLabel(in: colorScheme) : Color.auraInk)
+                .padding(.horizontal, 6)
+                .frame(maxWidth: .infinity, minHeight: AuraLayout.minTap)
+                .background(isSelected ? Color.auraWater : Color.auraFill, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(AuraPressStyle(scale: 0.94))
+        .accessibilityLabel(intervalLabel(minutes))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var activeHours: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            AuraFieldLabel(text: isEnglish ? "Active hours" : "Aktif saatler")
+
+            timeRow(
+                title: isEnglish ? "Start" : "Başlangıç",
+                systemImage: "sunrise.fill",
+                selection: $draftSettings.startTime
+            )
+            timeRow(
+                title: isEnglish ? "End" : "Bitiş",
+                systemImage: "moon.stars.fill",
+                selection: $draftSettings.endTime
+            )
+
+            if endsBeforeStart {
+                AuraBanner(
+                    kind: .warning,
+                    message: isEnglish
+                        ? "The end time is before the start time, so no reminders will be scheduled."
+                        : "Bitiş saati başlangıç saatinden önce olduğu için hatırlatma planlanmaz."
+                )
+                .transition(.opacity)
+            }
+        }
+    }
+
+    private func timeRow(title: String, systemImage: String, selection: Binding<Date>) -> some View {
+        AuraSettingRow(systemImage: systemImage, tint: .auraWater, title: title, stacksControl: true) {
+            DatePicker(
+                title,
+                selection: selection.animation(.easeOut(duration: 0.22)),
+                displayedComponents: .hourAndMinute
+            )
+            .labelsHidden()
+            .datePickerStyle(.compact)
+            .tint(.auraWater)
+        }
+    }
+
+    private var goalPicker: some View {
+        let headerLayout = needsStackedRows
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+
+        return VStack(alignment: .leading, spacing: 10) {
+            headerLayout {
+                AuraFieldLabel(text: isEnglish ? "Daily goal" : "Günlük hedef")
+
+                if !needsStackedRows { Spacer(minLength: 0) }
+
+                Text(goalSummary)
+                    .font(.subheadline.weight(.bold).monospacedDigit())
+                    .foregroundStyle(Color.auraInk)
+                    .lineLimit(needsStackedRows ? nil : 1)
+                    .minimumScaleFactor(0.8)
+            }
+
+            Slider(value: $draftSettings.dailyGoalLiters, in: goalRange, step: 0.25)
+                .tint(.auraWater)
+                .accessibilityLabel(isEnglish ? "Daily goal" : "Günlük hedef")
+                .accessibilityValue(goalSummary)
+
+            HStack {
+                Text(verbatim: "\(litres(goalRange.lowerBound)) L")
+                Spacer(minLength: 0)
+                Text(verbatim: "\(litres(goalRange.upperBound)) L")
+            }
+            .font(.caption)
+            .foregroundStyle(Color.auraInkFaint)
+            .accessibilityHidden(true)
+        }
+    }
+
+    /// One glass is a quarter of a litre, so the goal reads both ways.
+    private var goalSummary: String {
+        let amount = litres(draftSettings.dailyGoalLiters, minimumFractionDigits: 1)
+        let glasses = draftSettings.dailyGoalGlasses
+        return isEnglish
+            ? "\(amount) litres · \(glasses) glasses"
+            : "\(amount) litre · \(glasses) bardak"
+    }
+
+    private var motivationStatus: some View {
+        HStack(spacing: 10) {
+            if isLoadingMotivations {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.auraWater)
+                Text(isEnglish ? "AI is writing your messages…" : "AI sana özel mesajlar yazıyor…")
+                    .foregroundStyle(Color.auraInkSoft)
+            } else if !remindersManager.waterMotivations.isEmpty {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(Color.auraWater)
+                    .accessibilityHidden(true)
+                Text(isEnglish
+                     ? "\(remindersManager.waterMotivations.count) AI messages ready"
+                     : "\(remindersManager.waterMotivations.count) AI mesajı hazır")
+                    .foregroundStyle(Color.auraInk)
+                Spacer(minLength: 0)
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(Color.auraPositive)
+                    .accessibilityHidden(true)
+            } else {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(Color.auraInkFaint)
+                    .accessibilityHidden(true)
+                Text(isEnglish ? "AI writes you personal messages when you save" : "Kaydettiğinde AI sana özel mesajlar yazar")
+                    .foregroundStyle(Color.auraInkSoft)
+            }
+        }
+        .font(.footnote.weight(.medium))
+        .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+        .auraTile(padding: 12)
+        .accessibilityElement(children: .combine)
+    }
+
     private var saveButtonTitle: String {
         if isLoadingMotivations {
-            return isEnglish ? "Saving..." : "Kaydediliyor..."
+            return isEnglish ? "Saving…" : "Kaydediliyor…"
         }
         if showSaved {
             return isEnglish ? "Saved!" : "Kaydedildi!"
         }
         if needsInitialSave || hasUnsavedChanges {
-            return isEnglish ? "Save Settings" : "Kaydet"
+            return isEnglish ? "Save settings" : "Kaydet"
         }
-        return isEnglish ? "Up to Date" : "Güncel"
+        return isEnglish ? "Up to date" : "Güncel"
     }
 
     private var saveButtonIcon: String {
@@ -173,858 +647,81 @@ struct WaterReminderSection: View {
         return "square.and.arrow.down.fill"
     }
 
-    private func minuteOfDay(_ date: Date) -> Int {
-        let comps = Calendar.current.dateComponents([.hour, .minute], from: date)
-        return (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
-    }
-
-    private func loc(_ key: String) -> String {
-        LanguageManager.shared.localized(key)
-    }
-
-    var body: some View {
-        VStack(spacing: 16) {
-            waterProgressCard
-            waterSettingsCard
-            saveButton
-            rewardsCard
-            shopCard
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 16)
-        .auraContentColumn()
-        .onAppear { draftSettings = remindersManager.waterSettings }
-    }
-
-    private var rewardsCard: some View {
-        M3Card {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Label(loc("water.rewards.title"), systemImage: "drop.circle.fill")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundColor(.auraOnSurface)
-                    Spacer()
-                    levelBadge
-                    Text("\(remindersManager.waterRewards.spendableDrops) \(loc("water.rewards.dropUnit"))")
-                        .font(.system(size: 16, weight: .heavy))
-                        .foregroundColor(.auraSecondary)
-                }
-
-                HStack(spacing: 12) {
-                    rewardPill(
-                        title: loc("water.rewards.action.drank"),
-                        value: "+1",
-                        count: remindersManager.waterRewards.todayDrankActions,
-                        color: .auraSuccess
-                    )
-
-                    rewardPill(
-                        title: loc("water.rewards.action.skipped"),
-                        value: "0",
-                        count: remindersManager.waterRewards.todaySkippedActions,
-                        color: .auraTextSecondary
-                    )
-                }
-
-                Text(loc("water.rewards.dailyGoalBonus"))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.auraOnSurface.opacity(0.6))
-
-                HStack {
-                    Text(String(format: loc("water.rewards.currentStreakFormat"), remindersManager.waterRewards.currentStreakDays))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.auraTertiary)
-                    Spacer()
-                    Text(String(format: loc("water.rewards.bestStreakFormat"), remindersManager.waterRewards.bestStreakDays))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.auraOnSurface.opacity(0.6))
-                }
-
-                if let needed = remindersManager.dropsToNextLevel() {
-                    Text(String(format: loc("water.rewards.toNextLevelFormat"), needed))
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(.auraOnSurface.opacity(0.55))
-                }
-
-                Text(loc("water.rewards.streakBonus"))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.auraPrimary)
-
-                Text(String(
-                    format: loc("water.rewards.lifetimeFormat"),
-                    remindersManager.waterRewards.lifetimeDropsEarned
-                ))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.auraTextSecondary)
-
-                Text(loc("water.rewards.levelRule"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.auraTextSecondary)
-            }
-        }
-    }
-
-    private var levelBadge: some View {
-        let level = remindersManager.rewardLevel
-        let text: String
-        let color: Color
-
-        switch level {
-        case .bronze:
-            text = loc("water.level.bronze")
-            color = Color(hex: "A97142")
-        case .silver:
-            text = loc("water.level.silver")
-            color = Color(hex: "95A5A6")
-        case .gold:
-            text = loc("water.level.gold")
-            color = Color(hex: "F1C40F")
-        case .diamond:
-            text = loc("water.level.diamond")
-            color = Color(hex: "3498DB")
-        }
-
-        return Text(text)
-            .font(.system(size: 11, weight: .bold))
-            .foregroundColor(.white)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(color)
-            .clipShape(Capsule())
-    }
-
-    private var shopCard: some View {
-        M3Card {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Label(loc("water.shop.title"), systemImage: "cart.fill")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundColor(.auraOnSurface)
-                    Spacer()
-                    Text("\(WaterRewardShopItem.allCases.filter(remindersManager.isShopItemOwned).count) / \(WaterRewardShopItem.allCases.count)")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.auraOnSurface.opacity(0.6))
-                }
-
-                ForEach(WaterRewardShopItem.allCases) { item in
-                    shopRow(item)
-                }
-
-                if let shopFeedback {
-                    Text(shopFeedback)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.auraSuccess)
-                        .transition(.opacity)
-                }
-            }
-        }
-    }
-
-    private func shopRow(_ item: WaterRewardShopItem) -> some View {
-        let owned = remindersManager.isShopItemOwned(item)
-        let canBuy = remindersManager.canPurchaseShopItem(item)
-        let isActiveEffect = owned
-
-        return HStack(spacing: 10) {
-            Image(systemName: item.icon)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundColor(.auraPrimary)
-                .frame(width: 28)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.title(isEnglish: isEnglish))
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.auraOnSurface)
-                Text(effectSubtitle(for: item))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(isActiveEffect ? .auraSuccess : .auraTextSecondary)
-            }
-
-            Spacer()
-
-            if owned {
-                Text(loc("water.shop.owned"))
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(Color.auraSuccess)
-                    .clipShape(Capsule())
-            } else {
-                Button {
-                    if remindersManager.purchaseShopItem(item) {
-                        withAnimation {
-                            shopFeedback = String(format: loc("water.shop.purchasedFormat"), item.title(isEnglish: isEnglish))
-                        }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.7) {
-                            withAnimation { shopFeedback = nil }
-                        }
-                    }
-                } label: {
-                    Text("\(item.cost) \(loc("water.rewards.dropUnit"))")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: AuraMetrics.minimumTapTarget)
-                        .background(canBuy ? Color.auraPrimary : Color.auraOutline)
-                        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-                }
-                .disabled(!canBuy)
-            }
-        }
-        .padding(10)
-        .background(Color.auraOnSurface.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-    }
-
-    private func effectSubtitle(for item: WaterRewardShopItem) -> String {
-        if remindersManager.isShopItemOwned(item) {
-            switch item {
-            case .smartSnooze:
-                return loc("water.shop.effect.snooze")
-            case .progressCoach:
-                return loc("water.shop.effect.progress")
-            case .flexibleStreak:
-                return loc("water.shop.effect.streak")
-            }
-        }
-
-        return item.subtitle(isEnglish: isEnglish)
-    }
-
-    private func rewardPill(title: String, value: String, count: Int, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(.auraOnSurface.opacity(0.6))
-            HStack(spacing: 6) {
-                Text(value)
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(color)
-                Text("x\(count)")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(.auraOnSurface)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color.auraOnSurface.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-    }
-
-    // MARK: Progress Card
-    private var waterProgressCard: some View {
-        M3Card {
-            VStack(spacing: 16) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(isEnglish ? "Today's Progress" : "Bugünkü İlerleme")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundColor(.auraOnSurface)
-                    }
-                    Spacer()
-                    // Circular Progress
-                    ZStack {
-                        Circle()
-                            .stroke(Color.auraTertiary.opacity(0.16), lineWidth: 8)
-                            .frame(width: 72, height: 72)
-                        Circle()
-                            .trim(from: 0, to: progressFraction)
-                            .stroke(
-                                LinearGradient(
-                                    colors: [Color.auraTertiary, Color.auraTertiary.opacity(0.62)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                style: StrokeStyle(lineWidth: 8, lineCap: .round)
-                            )
-                            .frame(width: 72, height: 72)
-                            .rotationEffect(.degrees(-90))
-                            .animation(.spring(response: 0.5, dampingFraction: 0.7), value: progressFraction)
-                        VStack(spacing: 1) {
-                            Text(String(format: "%.2g", remindersManager.waterSettings.litersToday))
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundColor(.auraTertiary)
-                            Text("L")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(.auraTextSecondary)
-                        }
-                    }
-                }
-
-                // Log button
-                Button {
-                    lastWaterSnapshot = (
-                        settings: remindersManager.waterSettings,
-                        rewards: remindersManager.waterRewards
-                    )
-
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) {
-                        remindersManager.logGlass()
-                        showUndoBanner = true
-                    }
-
-                    undoDismissTask?.cancel()
-                    undoDismissTask = Task {
-                        try? await Task.sleep(nanoseconds: 4_000_000_000)
-                        guard !Task.isCancelled else { return }
-                        await MainActor.run {
-                            withAnimation {
-                                showUndoBanner = false
-                            }
-                            lastWaterSnapshot = nil
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.system(size: 18, weight: .semibold))
-                        Text(isEnglish ? "Log a Glass" : "Bardak İçtim")
-                            .font(.system(size: 15, weight: .semibold))
-                    }
-                }
-                .buttonStyle(M3FilledButton(tint: .auraTertiary))
-                .disabled(remindersManager.waterSettings.glassesToday >= draftSettings.dailyGoalGlasses + 5)
-
-                if showUndoBanner {
-                    HStack(spacing: 10) {
-                        Text(isEnglish ? "Logged. Tap undo if this was accidental." : "Kaydedildi. Yanlışlıkla bastıysan geri al.")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(.auraOnSurface.opacity(0.7))
-
-                        Spacer()
-
-                        Button {
-                            guard let snapshot = lastWaterSnapshot else { return }
-                            remindersManager.restoreWaterState(settings: snapshot.settings, rewards: snapshot.rewards)
-                            undoDismissTask?.cancel()
-                            withAnimation {
-                                showUndoBanner = false
-                            }
-                            lastWaterSnapshot = nil
-                        } label: {
-                            Text(isEnglish ? "Undo" : "Geri Al")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 10)
-                                .frame(minHeight: AuraMetrics.minimumTapTarget)
-                                .background(Color.auraDanger)
-                                .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.top, 2)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-
-                if remindersManager.waterSettings.litersToday >= draftSettings.dailyGoalLiters {
-                    Label(
-                        isEnglish ? "Daily goal achieved" : "Günlük hedefe ulaştın",
-                        systemImage: "sparkles"
-                    )
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.auraTertiary)
-                }
-            }
-        }
-    }
-
-    // MARK: Settings Card
-    private var waterSettingsCard: some View {
-        M3Card {
-            VStack(spacing: 0) {
-                // Enable Toggle
-                HStack {
-                    Image(systemName: "bell.badge.fill")
-                        .foregroundColor(.auraTertiary)
-                        .font(.system(size: 18))
-                    Text(isEnglish ? "Water Reminders" : "Su Hatırlatıcısı")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(.auraOnSurface)
-                    Spacer()
-                    Toggle("", isOn: $draftSettings.isEnabled)
-                        .tint(.auraTertiary)
-                }
-                .padding(.bottom, 16)
-
-                if draftSettings.isEnabled {
-                    Divider().padding(.bottom, 16)
-
-                    // Interval
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(isEnglish ? "Reminder Interval" : "Hatırlatma Aralığı")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(.auraOnSurface.opacity(0.6))
-
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
-                            ForEach(intervalOptions, id: \.self) { min in
-                                Button {
-                                    withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                                        draftSettings.intervalMinutes = min
-                                    }
-                                } label: {
-                                    Text(intervalLabel(min))
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundColor(draftSettings.intervalMinutes == min ? .white : .auraOnSurface.opacity(0.7))
-                                        .frame(maxWidth: .infinity)
-                                        .frame(minHeight: AuraMetrics.minimumTapTarget)
-                                        .background(
-                                            draftSettings.intervalMinutes == min
-                                                ? Color.auraTertiary
-                                                : Color.auraOnSurface.opacity(0.06)
-                                        )
-                                        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .padding(.bottom, 16)
-
-                    Divider().padding(.bottom, 16)
-
-                    // Active Hours
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(isEnglish ? "Active Hours" : "Aktif Saatler")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(.auraOnSurface.opacity(0.6))
-
-                        HStack(spacing: 16) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(isEnglish ? "Start" : "Başlangıç")
-                                    .font(.caption)
-                                    .foregroundColor(.auraOnSurface.opacity(0.5))
-                                DatePicker("", selection: $draftSettings.startTime, displayedComponents: .hourAndMinute)
-                                    .labelsHidden()
-                                    .tint(.auraTertiary)
-                            }
-                            Image(systemName: "arrow.right")
-                                .foregroundColor(.auraOnSurface.opacity(0.3))
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(isEnglish ? "End" : "Bitiş")
-                                    .font(.caption)
-                                    .foregroundColor(.auraOnSurface.opacity(0.5))
-                                DatePicker("", selection: $draftSettings.endTime, displayedComponents: .hourAndMinute)
-                                    .labelsHidden()
-                                    .tint(.auraTertiary)
-                            }
-                            Spacer()
-                        }
-                    }
-                    .padding(.bottom, 16)
-
-                    Divider().padding(.bottom, 16)
-
-                    // Daily Goal
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text(isEnglish ? "Daily Goal" : "Günlük Hedef")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundColor(.auraOnSurface.opacity(0.6))
-                            Spacer()
-                            Text(String(format: isEnglish ? "%.1f litres" : "%.1f litre", draftSettings.dailyGoalLiters))
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundColor(.auraTertiary)
-                        }
-                        Slider(value: $draftSettings.dailyGoalLiters, in: 1.0...4.5, step: 0.25)
-                            .tint(.auraTertiary)
-                        HStack {
-                            Text("1L")
-                                .font(.caption2)
-                                .foregroundColor(.auraOnSurface.opacity(0.4))
-                            Spacer()
-                            Text("4.5L")
-                                .font(.caption2)
-                                .foregroundColor(.auraOnSurface.opacity(0.4))
-                        }
-                    }
-
-                    Divider().padding(.vertical, 8)
-
-                    // AI Motivations status
-                    HStack(spacing: 8) {
-                        if isLoadingMotivations {
-                            ProgressView()
-                                .scaleEffect(0.75)
-                                .tint(.auraTertiary)
-                            Text(isEnglish ? "Fetching AI motivation messages..." : "AI motivasyon mesajları alınıyor...")
-                                .font(.system(size: 12))
-                                .foregroundColor(.auraOnSurface.opacity(0.55))
-                        } else if !remindersManager.waterMotivations.isEmpty {
-                            Image(systemName: "sparkles")
-                                .foregroundColor(.auraTertiary)
-                                .font(.system(size: 13))
-                            Text(isEnglish
-                                 ? "\(remindersManager.waterMotivations.count) AI messages ready ✓"
-                                 : "\(remindersManager.waterMotivations.count) AI mesajı hazır ✓")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundColor(.auraTertiary)
-                        } else {
-                            Image(systemName: "sparkles")
-                                .foregroundColor(.auraOnSurface.opacity(0.35))
-                                .font(.system(size: 13))
-                            Text(isEnglish ? "AI messages will be generated on save" : "Kaydet'te AI mesajları oluşturulacak")
-                                .font(.system(size: 12))
-                                .foregroundColor(.auraOnSurface.opacity(0.5))
-                        }
-                        Spacer()
-                    }
-                }
-            }
-        }
-    }
-
     private var saveButton: some View {
-        Button {
-            withAnimation {
-                remindersManager.saveWaterSettings(draftSettings)
-                showSaved = true
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                withAnimation { showSaved = false }
-            }
-            if draftSettings.isEnabled {
-                isLoadingMotivations = true
-                Task {
-                    let manager = remindersManager
-                    await manager.fetchAndRescheduleMotivations()
-                    isLoadingMotivations = false
-                }
-            }
-        } label: {
+        Button(action: saveSettings) {
             HStack(spacing: 8) {
                 Image(systemName: saveButtonIcon)
                 Text(saveButtonTitle)
             }
         }
-        .buttonStyle(M3FilledButton(tint: showSaved ? .auraSuccess : .auraTertiary))
+        .buttonStyle(AuraPrimaryButtonStyle(tint: showSaved ? Color.auraPositive : Color.auraWater))
         .disabled(((!hasUnsavedChanges && !needsInitialSave) && !showSaved) || isLoadingMotivations)
     }
-}
 
-// MARK: - Medicine Reminder Section
-struct MedicineReminderSection: View {
-    let isEnglish: Bool
-    @EnvironmentObject var remindersManager: RemindersManager
-    @State private var showAddSheet: Bool = false
-    @State private var editingMedicine: MedicineReminder? = nil
-
-    private func loc(_ key: String) -> String {
-        LanguageManager.shared.localized(key)
+    private func selectInterval(_ minutes: Int) {
+        guard draftSettings.intervalMinutes != minutes else { return }
+        AuraHaptics.select()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            draftSettings.intervalMinutes = minutes
+        }
     }
 
-    var body: some View {
-        VStack(spacing: 16) {
-            if remindersManager.medicines.isEmpty {
-                emptyState
-            } else {
-                ForEach(remindersManager.medicines) { medicine in
-                    medicineRow(medicine)
-                }
-                .padding(.top, 4)
-            }
+    private func saveSettings() {
+        AuraHaptics.success()
 
-            Button {
-                showAddSheet = true
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 18))
-                    Text(isEnglish ? "Add Medicine" : "İlaç Ekle")
-                        .font(.system(size: 15, weight: .semibold))
-                }
-            }
-            .buttonStyle(M3FilledButton())
-
-            medicineRewardsCard
+        withAnimation {
+            remindersManager.saveWaterSettings(draftSettings)
+            showSaved = true
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 16)
-        .auraContentColumn()
-        .sheet(isPresented: $showAddSheet) {
-            MedicineEditSheet(isEnglish: isEnglish, medicine: nil) { medicine in
-                remindersManager.addMedicine(medicine)
-            }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            withAnimation { showSaved = false }
         }
-        .sheet(item: $editingMedicine) { medicine in
-            MedicineEditSheet(isEnglish: isEnglish, medicine: medicine) { updated in
-                remindersManager.updateMedicine(updated)
+        if draftSettings.isEnabled {
+            isLoadingMotivations = true
+            Task {
+                let manager = remindersManager
+                await manager.fetchAndRescheduleMotivations()
+                isLoadingMotivations = false
             }
         }
     }
 
-    private var medicineRewardsCard: some View {
-        M3Card {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Label(loc("medicine.rewards.title"), systemImage: "cross.case.fill")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundColor(.auraOnSurface)
-                }
+    // MARK: - Widget
 
-                HStack(spacing: 12) {
-                    medicineRewardPill(
-                        title: loc("medicine.rewards.action.took"),
-                        count: remindersManager.medicineRewards.todayTookActions,
-                        color: .auraSuccess
-                    )
+    private var widgetSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            AuraSectionHeader(
+                // In capitals: Turkish upper-casing would dot the I.
+                eyebrow: "WIDGET",
+                title: isEnglish ? "Water on your Home Screen" : "Su takibin ana ekranında"
+            )
 
-                    medicineRewardPill(
-                        title: loc("medicine.rewards.action.skipped"),
-                        count: remindersManager.medicineRewards.todaySkippedActions,
-                        color: .auraDanger
-                    )
-                }
-
-                Text(loc("medicine.rewards.caption"))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.auraOnSurface.opacity(0.6))
-            }
+            WidgetPromoCard(kind: .water, isEnglish: isEnglish)
         }
-    }
-
-    private func medicineRewardPill(title: String, count: Int, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(.auraOnSurface.opacity(0.6))
-            Text("\(count)")
-                .font(.system(size: 16, weight: .bold))
-                .foregroundColor(color)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color.auraOnSurface.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-    }
-
-    private var emptyState: some View {
-        M3Card {
-            VStack(spacing: 16) {
-                Image(systemName: "pills")
-                    .font(.system(size: 44))
-                    .foregroundColor(Color.auraPrimary.opacity(0.42))
-                Text(isEnglish
-                     ? "No medicine reminders yet"
-                     : "Henüz ilaç hatırlatıcısı yok")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(.auraOnSurface.opacity(0.5))
-                    .multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 24)
-        }
-    }
-
-    private func medicineRow(_ medicine: MedicineReminder) -> some View {
-        M3Card {
-            HStack(spacing: 14) {
-                // Icon
-                ZStack {
-                    RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous)
-                        .fill(medicine.isEnabled
-                              ? Color.auraPrimary.opacity(0.1)
-                              : Color.gray.opacity(0.1))
-                        .frame(width: 46, height: 46)
-                    Image(systemName: "pills.fill")
-                        .font(.system(size: 20))
-                        .foregroundColor(medicine.isEnabled ? .auraPrimary : .gray)
-                }
-
-                // Info
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(medicine.name)
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(.auraOnSurface)
-                    Text(medicine.dose)
-                        .font(.system(size: 12))
-                        .foregroundColor(.auraOnSurface.opacity(0.55))
-                    HStack(spacing: 4) {
-                        Image(systemName: "clock.fill")
-                            .font(.system(size: 10))
-                            .foregroundColor(Color.auraPrimary.opacity(0.7))
-                        Text(medicine.times.map { timeString($0) }.joined(separator: ", "))
-                            .font(.system(size: 12))
-                            .foregroundColor(.auraOnSurface.opacity(0.55))
-                    }
-                }
-
-                Spacer()
-
-                VStack(spacing: 10) {
-                    Toggle("", isOn: Binding(
-                        get: { medicine.isEnabled },
-                        set: { _ in remindersManager.toggleMedicine(medicine) }
-                    ))
-                    .tint(.auraPrimary)
-                    .scaleEffect(0.85)
-
-                    Menu {
-                        Button {
-                            editingMedicine = medicine
-                        } label: {
-                            Label(isEnglish ? "Edit" : "Düzenle", systemImage: "pencil")
-                        }
-
-                        Button(role: .destructive) {
-                            deleteMedicine(medicine)
-                        } label: {
-                            Label(isEnglish ? "Delete" : "Sil", systemImage: "trash")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(.auraTextSecondary)
-                            .frame(width: AuraMetrics.minimumTapTarget, height: AuraMetrics.minimumTapTarget)
-                    }
-                    .accessibilityLabel(isEnglish ? "Medicine options" : "İlaç seçenekleri")
-                }
-            }
-        }
-    }
-
-    private func deleteMedicine(_ medicine: MedicineReminder) {
-        guard let index = remindersManager.medicines.firstIndex(where: { $0.id == medicine.id }) else { return }
-        remindersManager.deleteMedicine(at: IndexSet(integer: index))
-    }
-
-    private func timeString(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.timeStyle = .short
-        f.dateStyle = .none
-        return f.string(from: date)
+        .padding(.top, 8)
     }
 }
 
-// MARK: - Medicine Edit Sheet
-struct MedicineEditSheet: View {
-    let isEnglish: Bool
-    let medicine: MedicineReminder?
-    let onSave: (MedicineReminder) -> Void
+// MARK: - Plan
 
-    @Environment(\.dismiss) var dismiss
+/// What the plan card edits, without the day's count.
+private struct WaterPlan: Equatable {
+    let isEnabled: Bool
+    let intervalMinutes: Int
+    let dailyGoalCentilitres: Int
+    let startMinute: Int
+    let endMinute: Int
 
-    @State private var name: String = ""
-    @State private var dose: String = ""
-    @State private var times: [Date] = [MedicineReminder.defaultTime()]
-
-    var isEditing: Bool { medicine != nil }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 20) {
-                    // Name
-                    VStack(alignment: .leading, spacing: 8) {
-                        label(isEnglish ? "Medicine Name" : "İlaç Adı")
-                        TextField(isEnglish ? "e.g. Vitamin D" : "örn. D Vitamini", text: $name)
-                            .auraField()
-                    }
-
-                    // Dose
-                    VStack(alignment: .leading, spacing: 8) {
-                        label(isEnglish ? "Dose" : "Doz")
-                        TextField(isEnglish ? "e.g. 1 tablet" : "örn. 1 tablet", text: $dose)
-                            .auraField()
-                    }
-
-                    // Times
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            label(isEnglish ? "Reminder Times" : "Hatırlatma Saatleri")
-                            Spacer()
-                            Button {
-                                withAnimation { times.append(MedicineReminder.defaultTime()) }
-                            } label: {
-                                Image(systemName: "plus.circle.fill")
-                                    .foregroundColor(.auraPrimary)
-                                    .font(.system(size: 22))
-                                    .frame(width: AuraMetrics.minimumTapTarget, height: AuraMetrics.minimumTapTarget)
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        ForEach(Array(times.enumerated()), id: \.offset) { idx, _ in
-                            timeRow(idx: idx)
-                        }
-                    }
-
-                    Spacer(minLength: 20)
-
-                    // Save
-                    Button {
-                        guard !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-                        var result = medicine ?? MedicineReminder(name: name, dose: dose, times: times)
-                        result.name = name
-                        result.dose = dose.isEmpty ? (isEnglish ? "1 dose" : "1 doz") : dose
-                        result.times = times
-                        onSave(result)
-                        dismiss()
-                    } label: {
-                        saveLabel
-                    }
-                    .buttonStyle(M3FilledButton())
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-                .padding(20)
-            }
-            .background(Color.auraSurface.ignoresSafeArea())
-            .navigationTitle(isEditing
-                             ? (isEnglish ? "Edit Medicine" : "İlaç Düzenle")
-                             : (isEnglish ? "Add Medicine" : "İlaç Ekle"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(isEnglish ? "Cancel" : "İptal") { dismiss() }
-                        .foregroundColor(.auraPrimary)
-                }
-            }
-        }
-        .onAppear {
-            if let m = medicine {
-                name = m.name
-                dose = m.dose
-                times = m.times.isEmpty ? [MedicineReminder.defaultTime()] : m.times
-            }
-        }
+    init(_ settings: WaterSettings) {
+        isEnabled = settings.isEnabled
+        intervalMinutes = settings.intervalMinutes
+        dailyGoalCentilitres = Int((settings.dailyGoalLiters * 100).rounded())
+        startMinute = Self.minuteOfDay(settings.startTime)
+        endMinute = Self.minuteOfDay(settings.endTime)
     }
 
-    private var timeRowBackground: Color {
-        Color(red: 0.12, green: 0.11, blue: 0.29, opacity: 0.05)
-    }
-
-    private func label(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundColor(.auraOnSurface.opacity(0.55))
-    }
-
-    @ViewBuilder
-    private func timeRow(idx: Int) -> some View {
-        HStack {
-            DatePicker("", selection: $times[idx], displayedComponents: .hourAndMinute)
-                .labelsHidden()
-                .tint(.auraPrimary)
-            Spacer()
-            if times.count > 1 {
-                Button {
-                    let i = idx
-                    withAnimation { _ = times.remove(at: i) }
-                } label: {
-                    Image(systemName: "minus.circle.fill")
-                        .foregroundColor(.auraDanger)
-                        .font(.system(size: 22))
-                        .frame(width: AuraMetrics.minimumTapTarget, height: AuraMetrics.minimumTapTarget)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(12)
-        .background(timeRowBackground)
-        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-    }
-
-    private var saveLabel: some View {
-        return Text(isEnglish ? "Save" : "Kaydet")
+    private static func minuteOfDay(_ date: Date) -> Int {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
     }
 }

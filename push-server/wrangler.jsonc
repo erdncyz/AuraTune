@@ -1,0 +1,8 @@
+{
+  "name": "auratune-push",
+  "main": "src/index.js",
+  "compatibility_date": "2026-10-01",
+  "observability": { "enabled": true },
+  "vars": { "PROJECT_ID": "auratune-99fa4" },
+  "d1_databases": [{ "binding": "DB", "database_name": "auratune-push", "database_id": "19caa13d-9f13-46fc-9c93-bcdc4a2972bc" }]
+}

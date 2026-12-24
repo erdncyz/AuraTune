@@ -77,21 +77,24 @@
 "Anasayfa" = "Home";
 "Bildirimler" = "Notifications";
 
-"auth.welcomeBack" = "Welcome Back";
+"auth.welcomeBack" = "Welcome back";
+"auth.welcomeNew" = "Nice to meet you";
 "auth.subtitle" = "Sign in to keep your music profile synced.";
+"auth.subtitle.register" = "Create an account and get a song of your own every day.";
 "auth.mode.login" = "Login";
 "auth.mode.register" = "Register";
-"auth.field.name" = "Full Name";
+"auth.field.name" = "Full name";
 "auth.field.email" = "Email";
 "auth.field.password" = "Password";
-"auth.field.confirmPassword" = "Confirm Password";
+"auth.field.confirmPassword" = "Confirm password";
 "auth.placeholder.name" = "e.g. Alex Johnson";
 "auth.placeholder.email" = "you@example.com";
-"auth.placeholder.password" = "At least 6 chars";
+"auth.placeholder.password" = "At least 6 characters";
+"auth.placeholder.currentPassword" = "Your password";
 "auth.placeholder.confirmPassword" = "Repeat password";
 "auth.forgotPassword" = "Forgot password?";
 "auth.submit.login" = "Login";
-"auth.submit.register" = "Create Account";
+"auth.submit.register" = "Create account";
 "auth.social.google" = "Continue with Google";
 "auth.or" = "or";
 "auth.error.invalidInput" = "Please enter valid credentials.";
@@ -103,6 +106,9 @@
 "auth.error.unexpected" = "An unexpected error occurred.";
 "auth.error.invalidEmail" = "Invalid email address.";
 "auth.error.wrongPassword" = "Wrong password.";
+"auth.error.invalidCredential" = "Wrong email or password.";
+"auth.error.tooManyRequests" = "Too many attempts. Please try again later.";
+"auth.error.userDisabled" = "This account has been disabled.";
 "auth.error.userNotFound" = "No user found with this email.";
 "auth.error.emailInUse" = "This email is already in use.";
 "auth.error.weakPassword" = "Password must be at least 6 characters.";
@@ -110,38 +116,12 @@
 "auth.error.reauthRequired" = "Please sign in again to continue.";
 "auth.error.simulatorKeychain" = "Simulator cannot access secure keychain for this Firebase sign-in. Try resetting the simulator or test on a real device.";
 
-"water.rewards.title" = "Hydration Rhythm";
-"water.rewards.dropUnit" = "drops";
-"water.rewards.action.drank" = "Glasses logged";
-"water.rewards.action.skipped" = "Not now";
-"water.rewards.dailyGoalBonus" = "+5 drops when the daily goal is complete";
-"water.rewards.currentStreakFormat" = "Current streak: %d days";
-"water.rewards.bestStreakFormat" = "Best: %d";
-"water.rewards.toNextLevelFormat" = "Earn %d more drops for the next level";
-"water.rewards.streakBonus" = "+15 drops for every 7-day streak";
-"water.rewards.lifetimeFormat" = "Lifetime earned: %d drops";
-"water.rewards.levelRule" = "Your level follows lifetime earnings and never drops when you spend.";
-
-"water.level.bronze" = "Bronze";
-"water.level.silver" = "Silver";
-"water.level.gold" = "Gold";
-"water.level.diamond" = "Diamond";
-
-"water.shop.title" = "Drop Shop";
-"water.shop.owned" = "Active";
-"water.shop.purchasedFormat" = "Purchased: %@";
-"water.shop.effect.snooze" = "Active: Snooze water alerts for 15 minutes";
-"water.shop.effect.progress" = "Active: Remaining glasses shown in alerts";
-"water.shop.effect.streak" = "Active: One missed day keeps your streak";
-
-"water.shop.item.snooze.title" = "Smart Snooze";
-"water.shop.item.snooze.subtitle" = "Snooze a water alert for 15 minutes";
-"water.shop.item.progress.title" = "Goal Coach";
-"water.shop.item.progress.subtitle" = "See remaining glasses in each alert";
-"water.shop.item.streak.title" = "Flexible Streak";
-"water.shop.item.streak.subtitle" = "Keep your streak through one missed day";
-
-"medicine.rewards.title" = "Today's Medicine Log";
-"medicine.rewards.action.took" = "I Took It";
+"medicine.rewards.title" = "Today's medicine log";
+"medicine.rewards.action.took" = "Taken";
 "medicine.rewards.action.skipped" = "Skipped";
 "medicine.rewards.caption" = "This section records actions only and never changes your medication plan.";
+
+/* Genre names from the iTunes catalogue */
+"Halk" = "Turkish Folk";
+"Sanat" = "Turkish Classical";
+"Worldwide" = "World";

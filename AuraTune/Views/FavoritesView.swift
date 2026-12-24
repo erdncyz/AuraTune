@@ -1,62 +1,24 @@
 import SwiftUI
-import UIKit
 
 struct FavoritesView: View {
-    @EnvironmentObject var firebaseManager: FirebaseManager
     @EnvironmentObject var languageManager: LanguageManager
     @EnvironmentObject var favoritesManager: FavoritesManager
     @EnvironmentObject var historyManager: HistoryManager
-    @State private var selectedTab: LibraryTab = .favorites
+    @EnvironmentObject private var router: AppRouter
+
+    @State private var section: AppRouter.LibrarySection = .liked
+    @State private var query = ""
     @State private var showClearHistoryConfirmation = false
+    @FocusState private var isSearchFocused: Bool
+
+    /// A list this short fits on one screen, where a search field would only add clutter.
+    private static let searchThreshold = 5
+    private static let listAnimation = Animation.spring(response: 0.36, dampingFraction: 0.85)
+    /// Results give way to "no results", and back, with a short fade while typing.
+    private static let searchAnimation = Animation.easeOut(duration: 0.2)
 
     private var isEnglish: Bool { languageManager.currentLanguage == "en" }
-
-    private enum LibraryTab {
-        case favorites
-        case history
-    }
-
-    var body: some View {
-        NavigationStack {
-            AuraFixedHeaderLayout {
-                AuraPageHeader(
-                    eyebrow: isEnglish ? "Your collection" : "Koleksiyonun",
-                    title: isEnglish ? "Library" : "Kütüphane",
-                    subtitle: librarySummary,
-                    icon: "heart.text.square.fill",
-                    accent: .auraPrimary
-                )
-            } content: {
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 20) {
-                        segmentPicker
-
-                        if selectedTab == .favorites {
-                            favoritesContent
-                        } else {
-                            historyContent
-                        }
-                    }
-                    .padding(.horizontal, AuraMetrics.pagePadding)
-                    .padding(.top, 20)
-                    .padding(.bottom, 36)
-                    .auraContentColumn()
-                }
-            }
-            .navigationBarHidden(true)
-            .alert(isEnglish ? "Clear history?" : "Geçmiş temizlensin mi?", isPresented: $showClearHistoryConfirmation) {
-                Button(isEnglish ? "Cancel" : "Vazgeç", role: .cancel) {}
-                Button(isEnglish ? "Clear" : "Temizle", role: .destructive) {
-                    historyManager.clearHistory()
-                }
-            } message: {
-                Text(isEnglish
-                    ? "All past recommendations will be removed."
-                    : "Tüm geçmiş öneriler kaldırılacak.")
-            }
-        }
-        .preferredColorScheme(.light)
-    }
+    private var appLocale: Locale { Locale(identifier: languageManager.currentLanguage) }
 
     private var librarySummary: String {
         if isEnglish {
@@ -65,240 +27,350 @@ struct FavoritesView: View {
         return "\(favoritesManager.favorites.count) beğeni · \(historyManager.history.count) geçmiş öneri"
     }
 
-    private var segmentPicker: some View {
-        HStack(spacing: 4) {
-            segmentButton(
+    var body: some View {
+        AuraScreen(
+            eyebrow: isEnglish ? "Collection" : "Koleksiyon",
+            title: isEnglish ? "Library" : "Kütüphane",
+            subtitle: librarySummary,
+            palette: .rose,
+            spacing: 24
+        ) {
+            controls
+            sectionContent
+        }
+        .alert(
+            isEnglish ? "Clear history?" : "Geçmiş temizlensin mi?",
+            isPresented: $showClearHistoryConfirmation
+        ) {
+            Button(isEnglish ? "Cancel" : "Vazgeç", role: .cancel) {}
+            Button(isEnglish ? "Clear" : "Temizle", role: .destructive) {
+                withAnimation(Self.listAnimation) {
+                    historyManager.clearHistory()
+                }
+            }
+        } message: {
+            Text(isEnglish
+                ? "All past recommendations will be removed."
+                : "Tüm geçmiş öneriler kaldırılacak.")
+        }
+        .onAppear {
+            consumePendingSection()
+        }
+        .onChange(of: router.pendingLibrarySection) { _, _ in
+            consumePendingSection()
+        }
+        .onChange(of: showsSearch) { _, isShown in
+            // Drop what was typed, or it would come back with the field later.
+            if !isShown { query = "" }
+        }
+        .onDisappear {
+            // Switching tabs while typing must not leave the keyboard up.
+            isSearchFocused = false
+        }
+    }
+
+    // MARK: - Controls
+
+    private var controls: some View {
+        VStack(spacing: 12) {
+            AuraSegmentedControl(selection: sectionBinding, segments: segments)
+
+            if showsSearch {
+                searchField
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private var segments: [AuraSegment<AppRouter.LibrarySection>] {
+        [
+            AuraSegment(
+                value: .liked,
                 title: isEnglish ? "Liked" : "Beğenilenler",
-                count: favoritesManager.favorites.count,
-                icon: "heart.fill",
-                tab: .favorites
-            )
-            segmentButton(
+                systemImage: "heart.fill",
+                count: favoritesManager.favorites.count
+            ),
+            AuraSegment(
+                value: .history,
                 title: isEnglish ? "History" : "Geçmiş",
-                count: historyManager.history.count,
-                icon: "clock.arrow.circlepath",
-                tab: .history
+                systemImage: "clock.arrow.circlepath",
+                count: historyManager.history.count
             )
-        }
-        .padding(4)
-        .background(Color.auraOutline.opacity(0.45))
-        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.controlRadius, style: .continuous))
+        ]
     }
 
-    private func segmentButton(title: String, count: Int, icon: String, tab: LibraryTab) -> some View {
-        let isSelected = selectedTab == tab
-
-        return Button {
-            withAnimation(.easeOut(duration: 0.18)) {
-                selectedTab = tab
-            }
-        } label: {
-            HStack(spacing: 7) {
-                Image(systemName: icon)
-                    .font(.caption.weight(.semibold))
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Text("\(count)")
-                    .font(.caption2.monospacedDigit().weight(.bold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(isSelected ? Color.auraPrimary.opacity(0.12) : Color.auraOutline.opacity(0.6))
-                    .clipShape(Capsule())
-            }
-            .foregroundStyle(isSelected ? Color.auraPrimaryDark : Color.auraTextSecondary)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(isSelected ? Color.auraSurfaceElevated : Color.clear)
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .shadow(color: isSelected ? Color.auraDeepAccent.opacity(0.07) : .clear, radius: 4, y: 2)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    /// Sends the control through `select(_:)`, so the query resets in the same
+    /// update as the switch and never filters the other list.
+    private var sectionBinding: Binding<AppRouter.LibrarySection> {
+        Binding(
+            get: { section },
+            set: { (newSection: AppRouter.LibrarySection) in select(newSection) }
+        )
     }
 
-    @ViewBuilder
-    private var favoritesContent: some View {
-        if favoritesManager.favorites.isEmpty {
-            AuraEmptyState(
-                icon: "heart",
-                title: isEnglish ? "No liked songs yet" : "Henüz beğenilen şarkı yok",
-                message: isEnglish
-                    ? "Songs you heart from Home or Discover appear here."
-                    : "Ana Sayfa veya Keşfet'te beğendiğin şarkılar burada görünür.",
-                tint: .auraPrimary
+    private var searchField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(isSearchFocused ? Color.auraAccent : Color.auraInkFaint)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+
+            TextField(
+                searchPrompt,
+                text: $query,
+                prompt: Text(searchPrompt).foregroundStyle(Color.auraInkFaint)
             )
-        } else {
-            VStack(alignment: .leading, spacing: 12) {
-                collectionHeader(
-                    title: isEnglish ? "Liked songs" : "Beğenilen şarkılar",
-                    caption: isEnglish ? "Newest first" : "En yeni önce"
-                )
+            .focused($isSearchFocused)
+            .submitLabel(.search)
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+            .accessibilityAddTraits(.isSearchField)
 
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(favoritesManager.favorites.enumerated()), id: \.element.stableKey) { index, song in
-                        songRow(song: song, metadata: nil) {
-                            favoritesManager.toggleFavorite(song)
-                        }
-
-                        if index < favoritesManager.favorites.count - 1 {
-                            Divider().padding(.leading, 60)
-                        }
-                    }
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.body)
+                        .foregroundStyle(Color.auraInkFaint)
+                        .frame(width: AuraLayout.minTap, height: AuraLayout.minTap)
+                        .contentShape(Rectangle())
                 }
-                .auraCardSurface()
+                .buttonStyle(AuraPressStyle(scale: 0.9))
+                .accessibilityLabel(isEnglish ? "Clear search" : "Aramayı temizle")
+                // Lines the glyph up with the field's inset; the 44 pt target reaches into its padding.
+                .padding(.trailing, -12)
+            }
+        }
+        .auraInput(isFocused: isSearchFocused)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            isSearchFocused = true
+        }
+    }
+
+    private var searchPrompt: String {
+        isEnglish ? "Search songs or artists" : "Şarkı veya sanatçı ara"
+    }
+
+    // MARK: - Sections
+
+    /// ZStacks here and below, so the outgoing and incoming states cross-fade
+    /// in place instead of stacking under each other while the transition runs.
+    private var sectionContent: some View {
+        ZStack(alignment: .top) {
+            switch section {
+            case .liked:
+                likedSection
+                    .transition(sectionTransition(drift: -16))
+            case .history:
+                historySection
+                    .transition(sectionTransition(drift: 16))
             }
         }
     }
 
-    @ViewBuilder
-    private var historyContent: some View {
-        if historyManager.history.isEmpty {
-            AuraEmptyState(
-                icon: "clock.arrow.circlepath",
-                title: isEnglish ? "No listening history" : "Henüz geçmiş yok",
-                message: isEnglish
-                    ? "Daily and mood-based recommendations appear here."
-                    : "Günlük ve ruh haline göre öneriler burada görünür.",
-                tint: .auraTertiary
+    /// A cross-fade with a slight drift from the side of the chosen segment.
+    private func sectionTransition(drift: CGFloat) -> AnyTransition {
+        AnyTransition.asymmetric(
+            insertion: AnyTransition.opacity.combined(with: AnyTransition.offset(x: drift)),
+            removal: AnyTransition.opacity
+        )
+    }
+
+    // MARK: - Liked songs
+
+    private var likedSection: some View {
+        ZStack(alignment: .top) {
+            if favoritesManager.favorites.isEmpty {
+                likedEmptyState
+                    .transition(.opacity)
+            } else {
+                likedList
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private var likedList: some View {
+        let songs = visibleFavorites
+
+        return VStack(alignment: .leading, spacing: 16) {
+            AuraSectionHeader(
+                eyebrow: isEnglish ? "Newest first" : "En yeni önce",
+                title: isEnglish ? "Liked songs" : "Beğenilen şarkılar"
             )
-        } else {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline) {
-                    collectionHeader(
-                        title: isEnglish ? "Recommendation history" : "Öneri geçmişi",
-                        caption: isEnglish ? "Across every discovery" : "Tüm keşiflerinden"
-                    )
-                    Spacer()
-                    Button {
-                        showClearHistoryConfirmation = true
-                    } label: {
-                        Text(isEnglish ? "Clear" : "Temizle")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(Color.auraDanger)
-                            .frame(minHeight: AuraMetrics.minimumTapTarget)
-                    }
-                }
 
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(historyManager.history.enumerated()), id: \.element.id) { index, entry in
-                        songRow(song: entry.song, metadata: historyMetadata(entry)) {
-                            removeHistoryEntry(entry)
-                        }
-
-                        if index < historyManager.history.count - 1 {
-                            Divider().padding(.leading, 60)
-                        }
-                    }
-                }
-                .auraCardSurface()
-            }
-        }
-    }
-
-    private func collectionHeader(title: String, caption: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(.auraTitle)
-                .foregroundStyle(Color.auraOnSurface)
-            Text(caption)
-                .font(.caption)
-                .foregroundStyle(Color.auraTextSecondary)
-        }
-    }
-
-    private func songRow(song: SongSuggestion, metadata: String?, onRemove: @escaping () -> Void) -> some View {
-        HStack(spacing: 12) {
-            albumTile
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(song.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.auraOnSurface)
-                    .lineLimit(1)
-                Text(song.artist)
-                    .font(.caption)
-                    .foregroundStyle(Color.auraTextSecondary)
-                    .lineLimit(1)
-                if let metadata {
-                    Text(metadata)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(Color.auraTextSecondary.opacity(0.78))
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 2)
-
-            Button {
-                openMusicApp(title: song.title, artist: song.artist)
-            } label: {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: AuraMetrics.minimumTapTarget, height: AuraMetrics.minimumTapTarget)
-                    .background(Color.auraDeepAccent)
-                    .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isEnglish ? "Play \(song.title)" : "\(song.title) parçasını çal")
-
-            Menu {
-                if metadata == nil {
-                    Button(role: .destructive, action: onRemove) {
-                        Label(isEnglish ? "Remove from liked" : "Beğenilenlerden çıkar", systemImage: "heart.slash")
-                    }
+            ZStack(alignment: .top) {
+                if songs.isEmpty {
+                    noResultsState
+                        .transition(.opacity)
                 } else {
-                    Button {
-                        favoritesManager.toggleFavorite(song)
-                    } label: {
-                        Label(
-                            favoritesManager.isFavorite(song)
-                                ? (isEnglish ? "Remove from liked" : "Beğenilenlerden çıkar")
-                                : (isEnglish ? "Add to liked" : "Beğenilenlere ekle"),
-                            systemImage: favoritesManager.isFavorite(song) ? "heart.slash" : "heart"
-                        )
+                    likedCard(songs)
+                        .transition(.opacity)
+                }
+            }
+            .animation(Self.searchAnimation, value: songs.isEmpty)
+        }
+    }
+
+    /// Lazy, because every row that appears looks its artwork up.
+    private func likedCard(_ songs: [SongSuggestion]) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(Array(songs.enumerated()), id: \.element.stableKey) { index, song in
+                SongRow(song: song, showsFavorite: false) {
+                    likedMenu(for: song)
+                }
+
+                if index < songs.count - 1 {
+                    AuraDivider(leading: 60)
+                }
+            }
+        }
+        .auraCard(padding: 14)
+    }
+
+    private var likedEmptyState: some View {
+        AuraEmptyStateView(
+            systemImage: "heart.fill",
+            title: isEnglish ? "No liked songs yet" : "Henüz beğenilen şarkı yok",
+            message: isEnglish
+                ? "Songs you heart from Home or Discover appear here."
+                : "Ana sayfada veya Keşfet'te beğendiğin şarkılar burada görünür.",
+            palette: .rose,
+            actionTitle: isEnglish ? "Discover songs" : "Şarkı keşfet",
+            action: { router.openDiscover() }
+        )
+        .auraCard(padding: 0)
+    }
+
+    // MARK: - History
+
+    private var historySection: some View {
+        ZStack(alignment: .top) {
+            if historyManager.history.isEmpty {
+                historyEmptyState
+                    .transition(.opacity)
+            } else {
+                historyList
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private var historyList: some View {
+        let groups = historyGroups
+        let timeFormatter = historyTimeFormatter
+
+        return VStack(alignment: .leading, spacing: 16) {
+            AuraSectionHeader(
+                eyebrow: isEnglish ? "Across every discovery" : "Tüm keşiflerinden",
+                title: isEnglish ? "Recommendation history" : "Öneri geçmişi"
+            ) {
+                AuraSectionAction(
+                    title: isEnglish ? "Clear" : "Temizle",
+                    systemImage: "trash"
+                ) {
+                    showClearHistoryConfirmation = true
+                }
+                .accessibilityLabel(isEnglish ? "Clear history" : "Geçmişi temizle")
+            }
+
+            ZStack(alignment: .top) {
+                if groups.isEmpty {
+                    noResultsState
+                        .transition(.opacity)
+                } else {
+                    // Lazy by day, so covers are only looked up for the days on screen.
+                    LazyVStack(alignment: .leading, spacing: 24) {
+                        ForEach(groups) { group in
+                            daySection(group, timeFormatter: timeFormatter)
+                        }
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .animation(Self.searchAnimation, value: groups.isEmpty)
+        }
+    }
+
+    private func daySection(_ group: LibraryDayGroup, timeFormatter: DateFormatter) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(group.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.auraInkSoft)
+                .accessibilityAddTraits(.isHeader)
+
+            VStack(spacing: 0) {
+                ForEach(Array(group.entries.enumerated()), id: \.element.id) { index, entry in
+                    SongRow(
+                        song: entry.song,
+                        caption: historyCaption(entry, formatter: timeFormatter),
+                        showsFavorite: false
+                    ) {
+                        historyMenu(for: entry)
                     }
 
-                    Button(role: .destructive, action: onRemove) {
-                        Label(isEnglish ? "Remove from history" : "Geçmişten kaldır", systemImage: "trash")
+                    if index < group.entries.count - 1 {
+                        AuraDivider(leading: 60)
                     }
                 }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.auraTextSecondary)
-                    .frame(width: AuraMetrics.minimumTapTarget, height: AuraMetrics.minimumTapTarget)
-                    .contentShape(Rectangle())
             }
-            .accessibilityLabel(isEnglish ? "More options" : "Diğer seçenekler")
+            .auraCard(padding: 14)
         }
-        .padding(.vertical, 10)
     }
 
-    private var albumTile: some View {
-        ZStack {
-            Color.auraDeepAccent
-            LinearGradient(
-                colors: [Color.auraPrimary.opacity(0.82), Color.auraSecondary.opacity(0.42), .clear],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            Image(systemName: "waveform")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-        }
-        .frame(width: 46, height: 46)
-        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-        .accessibilityHidden(true)
+    private var historyEmptyState: some View {
+        AuraEmptyStateView(
+            systemImage: "clock.arrow.circlepath",
+            title: isEnglish ? "No listening history" : "Henüz geçmiş yok",
+            message: isEnglish
+                ? "Daily and mood-based recommendations appear here."
+                : "Günlük ve ruh haline göre öneriler burada görünür.",
+            palette: .dusk
+        )
+        .auraCard(padding: 0)
     }
 
-    private func historyMetadata(_ entry: HistoryEntry) -> String {
+    /// The visible history by calendar day, newest day first. Entries keep the
+    /// manager's order inside a day.
+    private var historyGroups: [LibraryDayGroup] {
+        let calendar = Calendar.current
+        let byDay = Dictionary(grouping: visibleHistory) { (entry: HistoryEntry) -> Date in
+            calendar.startOfDay(for: entry.timestamp)
+        }
+
         let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: languageManager.currentLanguage)
-        formatter.dateStyle = Calendar.current.isDateInToday(entry.timestamp) ? .none : .short
+        formatter.locale = appLocale
+        formatter.dateStyle = .full
+        formatter.timeStyle = .none
+
+        return byDay.keys.sorted(by: >).map { (day: Date) -> LibraryDayGroup in
+            LibraryDayGroup(
+                day: day,
+                title: dayTitle(for: day, calendar: calendar, formatter: formatter),
+                entries: byDay[day] ?? []
+            )
+        }
+    }
+
+    private func dayTitle(for day: Date, calendar: Calendar, formatter: DateFormatter) -> String {
+        if calendar.isDateInToday(day) { return isEnglish ? "Today" : "Bugün" }
+        if calendar.isDateInYesterday(day) { return isEnglish ? "Yesterday" : "Dün" }
+        return formatter.string(from: day)
+    }
+
+    private var historyTimeFormatter: DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = appLocale
+        formatter.dateStyle = .none
         formatter.timeStyle = .short
-        return "\(sourceLabel(entry.source)) · \(formatter.string(from: entry.timestamp))"
+        return formatter
+    }
+
+    /// Where the song came from and when; its day is the heading of the card.
+    private func historyCaption(_ entry: HistoryEntry, formatter: DateFormatter) -> String {
+        "\(sourceLabel(entry.source)) · \(formatter.string(from: entry.timestamp))"
     }
 
     private func sourceLabel(_ source: String) -> String {
@@ -309,29 +381,184 @@ struct FavoritesView: View {
         }
     }
 
-    private func removeHistoryEntry(_ entry: HistoryEntry) {
-        guard let index = historyManager.history.firstIndex(where: { $0.id == entry.id }) else { return }
-        historyManager.removeEntry(at: IndexSet(integer: index))
-    }
+    // MARK: - Row menus
 
-    private func openMusicApp(title: String, artist: String) {
-        let platform = firebaseManager.userProfile?.platform ?? "Spotify"
-
-        Task {
-            let resolved = await MusicPlaybackResolver.shared.resolvePlaybackURLs(
-                title: title,
-                artist: artist,
-                platform: platform
-            )
-
-            if let appURL = resolved.appURL, UIApplication.shared.canOpenURL(appURL) {
-                UIApplication.shared.open(appURL, options: [:], completionHandler: nil)
-                return
-            }
-
-            if let webURL = resolved.webURL {
-                UIApplication.shared.open(webURL, options: [:], completionHandler: nil)
+    private func likedMenu(for song: SongSuggestion) -> some View {
+        rowMenu {
+            Button(role: .destructive) {
+                toggleLiked(song)
+            } label: {
+                Label(
+                    isEnglish ? "Remove from liked" : "Beğenilenlerden çıkar",
+                    systemImage: "heart.slash"
+                )
             }
         }
+    }
+
+    private func historyMenu(for entry: HistoryEntry) -> some View {
+        let isLiked = favoritesManager.isFavorite(entry.song)
+        let likeTitle: String = isLiked
+            ? (isEnglish ? "Remove from liked" : "Beğenilenlerden çıkar")
+            : (isEnglish ? "Add to liked" : "Beğenilenlere ekle")
+
+        return rowMenu {
+            Button {
+                toggleLiked(entry.song)
+            } label: {
+                Label(likeTitle, systemImage: isLiked ? "heart.slash" : "heart")
+            }
+
+            Button(role: .destructive) {
+                removeFromHistory(entry)
+            } label: {
+                Label(isEnglish ? "Remove from history" : "Geçmişten kaldır", systemImage: "trash")
+            }
+        }
+    }
+
+    private func rowMenu<Items: View>(@ViewBuilder items: () -> Items) -> some View {
+        Menu {
+            items()
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: AuraLayout.minTap * 0.38, weight: .semibold))
+                .foregroundStyle(Color.auraInkSoft)
+                .frame(width: AuraLayout.minTap, height: AuraLayout.minTap)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(isEnglish ? "More options" : "Diğer seçenekler")
+        // Pulls the glyph toward the card's edge; the 44 pt target reaches into the card's padding.
+        .padding(.trailing, -8)
+    }
+
+    // MARK: - Search
+
+    private var showsSearch: Bool {
+        switch section {
+        case .liked: return favoritesManager.favorites.count > Self.searchThreshold
+        case .history: return historyManager.history.count > Self.searchThreshold
+        }
+    }
+
+    /// Inactive while the field is hidden, so a leftover query never filters a list.
+    private var search: LibrarySearch {
+        LibrarySearch(query: showsSearch ? query : "", locale: appLocale)
+    }
+
+    private var visibleFavorites: [SongSuggestion] {
+        let matcher = search
+        guard matcher.isActive else { return favoritesManager.favorites }
+        return favoritesManager.favorites.filter { (song: SongSuggestion) -> Bool in
+            matcher.matches(song)
+        }
+    }
+
+    private var visibleHistory: [HistoryEntry] {
+        let matcher = search
+        guard matcher.isActive else { return historyManager.history }
+        return historyManager.history.filter { (entry: HistoryEntry) -> Bool in
+            matcher.matches(entry.song)
+        }
+    }
+
+    private var noResultsState: some View {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return AuraEmptyStateView(
+            systemImage: "magnifyingglass",
+            title: isEnglish ? "No results" : "Sonuç bulunamadı",
+            message: isEnglish
+                ? "No song or artist matches “\(term)”."
+                : "“\(term)” ile eşleşen şarkı veya sanatçı yok.",
+            palette: .slate,
+            actionTitle: isEnglish ? "Clear search" : "Aramayı temizle",
+            action: {
+                withAnimation(Self.searchAnimation) {
+                    query = ""
+                }
+            }
+        )
+        .auraCard(padding: 0)
+    }
+
+    // MARK: - Actions
+
+    private func select(_ newSection: AppRouter.LibrarySection) {
+        guard newSection != section else { return }
+        section = newSection
+        query = ""
+        isSearchFocused = false
+    }
+
+    /// Another tab can ask for a section through the router; honour it once.
+    private func consumePendingSection() {
+        guard let pending = router.pendingLibrarySection else { return }
+        router.pendingLibrarySection = nil
+        select(pending)
+    }
+
+    private func toggleLiked(_ song: SongSuggestion) {
+        if favoritesManager.isFavorite(song) {
+            AuraHaptics.tap()
+        } else {
+            AuraHaptics.success()
+        }
+        withAnimation(Self.listAnimation) {
+            favoritesManager.toggleFavorite(song)
+        }
+    }
+
+    /// `removeEntry(at:)` takes offsets into the full history, not into a day
+    /// or a search result, so the entry is looked up by its id first.
+    private func removeFromHistory(_ entry: HistoryEntry) {
+        guard let index = historyManager.history.firstIndex(where: { $0.id == entry.id }) else { return }
+        AuraHaptics.tap()
+        withAnimation(Self.listAnimation) {
+            historyManager.removeEntry(at: IndexSet(integer: index))
+        }
+    }
+}
+
+// MARK: - Supporting types
+
+/// One calendar day of the suggestion history.
+private struct LibraryDayGroup: Identifiable {
+    let day: Date
+    let title: String
+    let entries: [HistoryEntry]
+
+    var id: Date { day }
+}
+
+/// Matches songs against what the listener typed, ignoring case and accents
+/// in the app's language.
+private struct LibrarySearch {
+    private let terms: [String]
+    private let locale: Locale
+
+    init(query: String, locale: Locale) {
+        self.locale = locale
+        self.terms = Self.key(query, locale: locale)
+            .split(whereSeparator: \.isWhitespace)
+            .map { (word: Substring) -> String in String(word) }
+    }
+
+    var isActive: Bool { !terms.isEmpty }
+
+    /// Every typed word has to appear in the title or the artist, so both
+    /// "weeknd" and "blinding weeknd" find the same song.
+    func matches(_ song: SongSuggestion) -> Bool {
+        let haystack = Self.key("\(song.title) \(song.artist)", locale: locale)
+        return terms.allSatisfy { (term: String) -> Bool in
+            haystack.contains(term)
+        }
+    }
+
+    /// Turkish folding turns "I" into "ı", which would hide "Imagine" from a
+    /// search for "imagine", so the dotless ı is merged with i afterwards.
+    private static func key(_ text: String, locale: Locale) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale)
+            .replacingOccurrences(of: "ı", with: "i")
     }
 }

@@ -5,7 +5,7 @@ import FirebaseAuth
 import FirebaseFirestore
 
 // MARK: - Water Settings
-struct WaterSettings: Codable {
+nonisolated struct WaterSettings: Codable, Equatable {
     var isEnabled: Bool = false
     var intervalMinutes: Int = 60
     var startTime: Date = Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: Date()) ?? Date()
@@ -17,61 +17,28 @@ struct WaterSettings: Codable {
 
     /// 1 glass = 250 ml = 0.25 L
     var dailyGoalGlasses: Int { max(1, Int((dailyGoalLiters / 0.25).rounded())) }
+    /// A few glasses above the goal may be logged, then it is most likely a mistake.
+    var maximumGlasses: Int { dailyGoalGlasses + 5 }
     /// Total litres drunk today based on logged glasses
     var litersToday: Double { Double(glassesToday) * 0.25 }
-}
 
-// MARK: - Water Reward State
-struct WaterRewardState: Codable {
-    var spendableDrops: Int = 0
-    var lifetimeDropsEarned: Int = 0
-    var todayDrankActions: Int = 0
-    var todaySkippedActions: Int = 0
-    var didAwardDailyGoalBonus: Bool = false
-    var totalGoalCompletions: Int = 0
-    var totalDrankActions: Int = 0
-    var currentStreakDays: Int = 0
-    var bestStreakDays: Int = 0
-    var lastGoalAchievedDate: Date?
-    var ownedShopItems: [String] = []
-    var lastActionDate: Date = Date.distantPast
+    /// The minutes of the day at which a reminder arrives. When there is no room for
+    /// all of them, they are thinned out evenly instead of ending early.
+    func reminderMinutes(limit: Int) -> [Int] {
+        func minutes(_ date: Date) -> Int {
+            let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+            return (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        }
+        let (start, end) = (minutes(startTime), minutes(endTime))
+        guard isEnabled, start <= end, limit > 0 else { return [] }
 
-    enum CodingKeys: String, CodingKey {
-        case spendableDrops = "coins"
-        case lifetimeDropsEarned
-        case todayDrankActions
-        case todaySkippedActions
-        case didAwardDailyGoalBonus
-        case totalGoalCompletions
-        case totalDrankActions
-        case currentStreakDays
-        case bestStreakDays
-        case lastGoalAchievedDate
-        case ownedShopItems
-        case lastActionDate
-    }
-
-    init() {}
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        spendableDrops = try container.decodeIfPresent(Int.self, forKey: .spendableDrops) ?? 0
-        todayDrankActions = try container.decodeIfPresent(Int.self, forKey: .todayDrankActions) ?? 0
-        todaySkippedActions = try container.decodeIfPresent(Int.self, forKey: .todaySkippedActions) ?? 0
-        didAwardDailyGoalBonus = try container.decodeIfPresent(Bool.self, forKey: .didAwardDailyGoalBonus) ?? false
-        totalGoalCompletions = try container.decodeIfPresent(Int.self, forKey: .totalGoalCompletions) ?? 0
-        totalDrankActions = try container.decodeIfPresent(Int.self, forKey: .totalDrankActions) ?? 0
-        currentStreakDays = try container.decodeIfPresent(Int.self, forKey: .currentStreakDays) ?? 0
-        bestStreakDays = try container.decodeIfPresent(Int.self, forKey: .bestStreakDays) ?? 0
-        lastGoalAchievedDate = try container.decodeIfPresent(Date.self, forKey: .lastGoalAchievedDate)
-        ownedShopItems = try container.decodeIfPresent([String].self, forKey: .ownedShopItems) ?? []
-        lastActionDate = try container.decodeIfPresent(Date.self, forKey: .lastActionDate) ?? .distantPast
-        lifetimeDropsEarned = try container.decodeIfPresent(Int.self, forKey: .lifetimeDropsEarned)
-            ?? max(spendableDrops, totalDrankActions + (totalGoalCompletions * 5))
+        let all = Array(stride(from: start, through: end, by: max(15, intervalMinutes)))
+        guard all.count > limit else { return all }
+        return (0..<limit).map { all[$0 * all.count / limit] }
     }
 }
 
-struct MedicineRewardState: Codable {
+nonisolated struct MedicineRewardState: Codable, Equatable {
     var todayTookActions: Int = 0
     var todaySkippedActions: Int = 0
     var totalTookActions: Int = 0
@@ -79,108 +46,8 @@ struct MedicineRewardState: Codable {
     var lastActionDate: Date = Date.distantPast
 }
 
-private struct CloudReminderState: Codable {
-    var waterSettings: WaterSettings
-    var medicines: [MedicineReminder]
-    var waterMotivations: [String]
-    var waterRewards: WaterRewardState
-    var medicineRewards: MedicineRewardState
-    var updatedAt: Date = Date()
-
-    enum CodingKeys: String, CodingKey {
-        case waterSettings
-        case medicines
-        case waterMotivations
-        case waterRewards
-        case medicineRewards
-        case updatedAt
-    }
-
-    init(
-        waterSettings: WaterSettings,
-        medicines: [MedicineReminder],
-        waterMotivations: [String],
-        waterRewards: WaterRewardState,
-        medicineRewards: MedicineRewardState,
-        updatedAt: Date = Date()
-    ) {
-        self.waterSettings = waterSettings
-        self.medicines = medicines
-        self.waterMotivations = waterMotivations
-        self.waterRewards = waterRewards
-        self.medicineRewards = medicineRewards
-        self.updatedAt = updatedAt
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        waterSettings = try container.decode(WaterSettings.self, forKey: .waterSettings)
-        medicines = try container.decode([MedicineReminder].self, forKey: .medicines)
-        waterMotivations = try container.decodeIfPresent([String].self, forKey: .waterMotivations) ?? []
-        waterRewards = try container.decodeIfPresent(WaterRewardState.self, forKey: .waterRewards) ?? WaterRewardState()
-        medicineRewards = try container.decodeIfPresent(MedicineRewardState.self, forKey: .medicineRewards) ?? MedicineRewardState()
-        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
-    }
-}
-
-enum WaterRewardLevel: String {
-    case bronze
-    case silver
-    case gold
-    case diamond
-
-    var minLifetimeDrops: Int {
-        switch self {
-        case .bronze: return 0
-        case .silver: return 50
-        case .gold: return 150
-        case .diamond: return 350
-        }
-    }
-}
-
-enum WaterRewardShopItem: String, CaseIterable, Identifiable {
-    case smartSnooze = "oceanTheme"
-    case progressCoach = "zenAvatar"
-    case flexibleStreak = "aiMotivationPack"
-
-    var id: String { rawValue }
-
-    var cost: Int {
-        switch self {
-        case .smartSnooze: return 30
-        case .progressCoach: return 55
-        case .flexibleStreak: return 90
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .smartSnooze: return "clock.arrow.circlepath"
-        case .progressCoach: return "chart.line.uptrend.xyaxis"
-        case .flexibleStreak: return "shield.lefthalf.filled"
-        }
-    }
-
-    func title(isEnglish _: Bool) -> String {
-        switch self {
-        case .smartSnooze: return LanguageManager.shared.localized("water.shop.item.snooze.title")
-        case .progressCoach: return LanguageManager.shared.localized("water.shop.item.progress.title")
-        case .flexibleStreak: return LanguageManager.shared.localized("water.shop.item.streak.title")
-        }
-    }
-
-    func subtitle(isEnglish _: Bool) -> String {
-        switch self {
-        case .smartSnooze: return LanguageManager.shared.localized("water.shop.item.snooze.subtitle")
-        case .progressCoach: return LanguageManager.shared.localized("water.shop.item.progress.subtitle")
-        case .flexibleStreak: return LanguageManager.shared.localized("water.shop.item.streak.subtitle")
-        }
-    }
-}
-
 // MARK: - Medicine Reminder
-struct MedicineReminder: Codable, Identifiable {
+nonisolated struct MedicineReminder: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
     var name: String
     var dose: String
@@ -197,41 +64,152 @@ struct MedicineReminder: Codable, Identifiable {
 final class RemindersManager: ObservableObject {
     static let shared = RemindersManager()
 
-    @Published var waterSettings: WaterSettings = WaterSettings()
+    @Published var waterSettings: WaterSettings = WaterSettings() {
+        didSet { publishWidget() }
+    }
     @Published var hasSavedWaterSettings: Bool = false
-    @Published var medicines: [MedicineReminder] = []
+    @Published var medicines: [MedicineReminder] = [] {
+        didSet { publishWidget() }
+    }
     @Published var waterMotivations: [String] = []
-    @Published var waterRewards: WaterRewardState = WaterRewardState()
     @Published var medicineRewards: MedicineRewardState = MedicineRewardState()
+
+    /// The glasses tapped on the widget that are already part of `waterSettings`.
+    private var absorbedGlasses = WidgetStore.water?.absorbed ?? WidgetGlassLog()
 
     private let waterKey = "aura_waterSettings"
     private let medicineKey = "aura_medicineReminders"
     private let motivationsKey = "aura_waterMotivations"
-    private let rewardsKey = "aura_waterRewards"
     private let medicineRewardsKey = "aura_medicineRewards"
     private let motivationRefreshSuccessKey = "aura_waterMotivationsLastSuccess"
     private let motivationRefreshAttemptKey = "aura_waterMotivationsLastAttempt"
     private let motivationPromptVersionKey = "aura_waterMotivationsPromptVersion"
     private let currentMotivationPromptVersion = 2
+    private let ownerKey = "aura_dataOwner"
+    private let syncedKey = "aura_remindersSynced"
+    private let defaults = UserDefaults.standard
     private let db = Firestore.firestore()
     private var cloudSyncTask: Task<Void, Never>?
     private var motivationRefreshTask: Task<Void, Never>?
+    private var exchangeTask: Task<Void, Never>?
+    private var exchangesAgain = false
+    /// Set while the account is being deleted, so nothing brings its document back.
+    private var isCloudSyncPaused = false
+
+    /// The account this data belongs to. It keeps its data and its reminders after a
+    /// log-out, until another account signs in.
+    private var owner: String?
 
     private init() {
+        owner = defaults.string(forKey: ownerKey)
         loadAll()
-        syncWaterRewardFeatures()
-        resetGlassesIfNewDay()
-        restoreSchedulesIfNeeded()
+
+        let userID = Auth.auth().currentUser?.uid
+        if let userID, userID != owner {
+            handOver(to: userID)
+        } else {
+            startReminders()
+        }
         observeAuthChanges()
 
-        if let userID = Auth.auth().currentUser?.uid {
-            Task { await loadCloudState(for: userID) }
+        syncWithCloud()
+    }
+
+    // MARK: - Accounts
+
+    /// Every account has its own copy on this device, so nobody sees, is reminded of
+    /// or uploads what belongs to someone else.
+    private func handOver(to userID: String) {
+        // What was tapped on the widget until now belongs to the previous account.
+        resetGlassesIfNewDay()
+        stopReminders()
+        if owner == nil {
+            // Saved before the copies were separate: it goes to the first account.
+            let names = [
+                waterKey, medicineKey, motivationsKey, medicineRewardsKey,
+                motivationRefreshSuccessKey, motivationRefreshAttemptKey, motivationPromptVersionKey
+            ]
+            for name in names {
+                guard let value = defaults.object(forKey: name) else { continue }
+                if defaults.object(forKey: "\(name).\(userID)") == nil {
+                    defaults.set(value, forKey: "\(name).\(userID)")
+                }
+                defaults.removeObject(forKey: name)
+            }
+            // Older versions uploaded everything at once, so none of this is new
+            // to the server and it must not be added there a second time.
+            if synced(of: userID) == nil {
+                setSynced(snapshot(of: userID), of: userID)
+            }
         }
+
+        setOwner(userID)
+        startReminders()
+    }
+
+    private func setOwner(_ userID: String?) {
+        owner = userID
+        defaults.set(userID, forKey: ownerKey)
+        loadAll()
+    }
+
+    private func key(_ name: String) -> String {
+        key(name, of: owner)
+    }
+
+    private func key(_ name: String, of account: String?) -> String {
+        account.map { "\(name).\($0)" } ?? name
+    }
+
+    private func startReminders() {
+        refreshAllReminderSchedules()
+    }
+
+    private func stopReminders() {
+        cloudSyncTask?.cancel()
+        motivationRefreshTask?.cancel()
+        NotificationManager.shared.cancelWaterReminders()
+        for medicine in medicines {
+            NotificationManager.shared.cancelMedicineReminders(id: medicine.id)
+        }
+    }
+
+    /// Part of deleting an account: removes its document while it still may.
+    func deleteCloudState(for userID: String) async throws {
+        isCloudSyncPaused = true
+        cloudSyncTask?.cancel()
+        await exchangeTask?.value
+
+        let document = cloudDocumentRef(userID: userID)
+        do {
+            try await document.delete()
+        } catch {
+            // The server may allow writing but not deleting. Then it is emptied.
+            try await document.setData([:])
+        }
+    }
+
+    /// The account could not be deleted after all; its reminders go up again.
+    func resumeCloudSync() {
+        isCloudSyncPaused = false
+        syncWithCloud()
+    }
+
+    /// Part of deleting an account: its reminders stop and its data leaves the screen.
+    func removeLocalData(of userID: String) {
+        guard userID == owner else { return }
+        stopReminders()
+        setOwner(nil)
+        isCloudSyncPaused = false
     }
 
     // MARK: - Water
 
     func saveWaterSettings(_ settings: WaterSettings) {
+        var settings = settings
+        // The draft was copied when the page opened; what was drunk since then stays.
+        settings.glassesToday = waterSettings.glassesToday
+        settings.lastLogDate = waterSettings.lastLogDate
         waterSettings = settings
         persistWater()
         hasSavedWaterSettings = true
@@ -243,36 +221,15 @@ final class RemindersManager: ObservableObject {
     }
 
     func logGlass() {
-        resetRewardsIfNewDay()
-        let maximumGlasses = waterSettings.dailyGoalGlasses + 5
-        guard waterSettings.glassesToday < maximumGlasses else { return }
+        resetGlassesIfNewDay()
+        guard waterSettings.glassesToday < waterSettings.maximumGlasses else { return }
 
-        let earnsDrop = waterSettings.glassesToday < waterSettings.dailyGoalGlasses
-        waterSettings.glassesToday += 1
-        waterSettings.lastLogDate = Date()
-        waterRewards.todayDrankActions += 1
-        waterRewards.totalDrankActions += 1
-        waterRewards.lastActionDate = Date()
-        if earnsDrop {
-            earnDrops(1)
-        }
+        var settings = waterSettings
+        settings.glassesToday += 1
+        settings.lastLogDate = Date()
+        waterSettings = settings
         persistWater()
-        evaluateDailyGoalRewardIfNeeded()
-        if waterSettings.isEnabled, hasUnlockedProgressCoach {
-            scheduleCurrentWaterReminders()
-        }
-    }
-
-    func handleWaterNotificationAction(didDrink: Bool) {
-        resetRewardsIfNewDay()
-
-        if didDrink {
-            logGlass()
-        } else {
-            waterRewards.todaySkippedActions += 1
-            waterRewards.lastActionDate = Date()
-            persistRewards()
-        }
+        NotificationManager.shared.cancelWaterSnooze()
     }
 
     func handleMedicineNotificationAction(tookMedicine: Bool) {
@@ -290,75 +247,65 @@ final class RemindersManager: ObservableObject {
         persistMedicineRewards()
     }
 
-    var rewardLevel: WaterRewardLevel {
-        let lifetimeDrops = waterRewards.lifetimeDropsEarned
-        if lifetimeDrops >= WaterRewardLevel.diamond.minLifetimeDrops { return .diamond }
-        if lifetimeDrops >= WaterRewardLevel.gold.minLifetimeDrops { return .gold }
-        if lifetimeDrops >= WaterRewardLevel.silver.minLifetimeDrops { return .silver }
-        return .bronze
-    }
-
-    func dropsToNextLevel() -> Int? {
-        let lifetimeDrops = waterRewards.lifetimeDropsEarned
-        let ordered: [WaterRewardLevel] = [.bronze, .silver, .gold, .diamond]
-        guard let currentIdx = ordered.firstIndex(of: rewardLevel), currentIdx < ordered.count - 1 else {
-            return nil
-        }
-        let next = ordered[currentIdx + 1]
-        return max(0, next.minLifetimeDrops - lifetimeDrops)
-    }
-
-    func isShopItemOwned(_ item: WaterRewardShopItem) -> Bool {
-        waterRewards.ownedShopItems.contains(item.rawValue)
-    }
-
-    func canPurchaseShopItem(_ item: WaterRewardShopItem) -> Bool {
-        !isShopItemOwned(item) && waterRewards.spendableDrops >= item.cost
-    }
-
-    var hasUnlockedSmartSnooze: Bool {
-        isShopItemOwned(.smartSnooze)
-    }
-
-    var hasUnlockedProgressCoach: Bool {
-        isShopItemOwned(.progressCoach)
-    }
-
-    var hasUnlockedFlexibleStreak: Bool {
-        isShopItemOwned(.flexibleStreak)
-    }
-
-    @discardableResult
-    func purchaseShopItem(_ item: WaterRewardShopItem) -> Bool {
-        guard canPurchaseShopItem(item) else { return false }
-        spendDrops(item.cost)
-        waterRewards.ownedShopItems.append(item.rawValue)
-        persistRewards()
-        syncWaterRewardFeatures()
-        if waterSettings.isEnabled {
-            scheduleCurrentWaterReminders()
-        }
-        return true
-    }
-
     func resetGlassesToday() {
         waterSettings.glassesToday = 0
         persistWater()
     }
 
-    func restoreWaterState(settings: WaterSettings, rewards: WaterRewardState) {
-        waterSettings = settings
-        waterRewards = rewards
+    /// Everything on this device right now.
+    var current: ReminderSnapshot {
+        ReminderSnapshot(
+            waterSettings: waterSettings,
+            medicines: medicines,
+            waterMotivations: waterMotivations,
+            medicineRewards: medicineRewards
+        )
+    }
+
+    /// Takes back only what one glass changed. The plan may have been saved since, and
+    /// glasses from another device may have arrived.
+    func undoGlass(before: ReminderSnapshot, after: ReminderSnapshot) {
+        let result = ReminderMerge.merge(local: before, base: after, server: CloudReminderState(current))
+        waterSettings = result.waterSettings
         persistWater()
-        persistRewards()
     }
 
     func resetGlassesIfNewDay() {
+        defer { absorbWidgetGlasses() }
         guard !Calendar.current.isDateInToday(waterSettings.lastLogDate) else { return }
 
-        waterSettings.glassesToday = 0
+        // Every device starts the day by itself, so these resets are not uploaded.
+        // Sent as news, they would replace what another device logged last night.
+        if waterSettings.glassesToday != 0 {
+            waterSettings.glassesToday = 0
+            persistWater(upload: false)
+        }
+    }
+
+    /// Takes over the glasses that were added on the widget while the app was closed.
+    private func absorbWidgetGlasses() {
+        let log = WidgetStore.glassLog
+        let new = log.count(on: Date()) - absorbedGlasses.count(on: Date())
+        guard new > 0 else { return }
+
+        absorbedGlasses = log
+        var settings = waterSettings
+        settings.glassesToday = min(settings.glassesToday + new, settings.maximumGlasses)
+        settings.lastLogDate = Date()
+        waterSettings = settings
         persistWater()
-        resetRewardsForNewDay()
+        NotificationManager.shared.cancelWaterSnooze()
+    }
+
+    /// iOS keeps 64 pending notifications for the whole app. The week of daily songs,
+    /// a test, a snoozed reminder and the medicines come first.
+    var scheduledWaterMinutes: [Int] {
+        let medicineCount = medicines.filter(\.isEnabled).map(\.times.count).reduce(0, +)
+        return waterSettings.reminderMinutes(limit: max(6, 64 - 9 - medicineCount))
+    }
+
+    private func publishWidget() {
+        WidgetPublisher.publish(waterSettings, reminderMinutes: scheduledWaterMinutes, absorbed: absorbedGlasses)
     }
 
     /// Fetches fresh AI water motivation messages and re-schedules notifications with them.
@@ -378,7 +325,8 @@ final class RemindersManager: ObservableObject {
     }
 
     private func performWaterMotivationRefresh() async {
-        UserDefaults.standard.set(Date(), forKey: motivationRefreshAttemptKey)
+        let account = owner
+        defaults.set(Date(), forKey: key(motivationRefreshAttemptKey))
         let lang = LanguageManager.shared.currentLanguage == "en" ? "English" : "Türkçe"
         let desiredCount = 18
         do {
@@ -387,11 +335,12 @@ final class RemindersManager: ObservableObject {
                 language: lang,
                 dailyGoalLiters: waterSettings.dailyGoalLiters
             )
+            guard account == owner else { return }
             waterMotivations = msgs
-            UserDefaults.standard.set(Date(), forKey: motivationRefreshSuccessKey)
-            UserDefaults.standard.set(
+            defaults.set(Date(), forKey: key(motivationRefreshSuccessKey))
+            defaults.set(
                 currentMotivationPromptVersion,
-                forKey: motivationPromptVersionKey
+                forKey: key(motivationPromptVersionKey)
             )
             persistMotivations()
             if waterSettings.isEnabled {
@@ -416,9 +365,14 @@ final class RemindersManager: ObservableObject {
         guard let idx = medicines.firstIndex(where: { $0.id == medicine.id }) else { return }
         medicines[idx] = medicine
         persistMedicines()
-        NotificationManager.shared.cancelMedicineReminders(id: medicine.id)
+        scheduleOrCancelReminders(for: medicine)
+    }
+
+    private func scheduleOrCancelReminders(for medicine: MedicineReminder) {
         if medicine.isEnabled {
             NotificationManager.shared.scheduleMedicineReminders(medicine)
+        } else {
+            NotificationManager.shared.cancelMedicineReminders(id: medicine.id)
         }
     }
 
@@ -436,7 +390,11 @@ final class RemindersManager: ObservableObject {
         updateMedicine(updated)
     }
 
+    /// Runs whenever the app opens or closes, which is also when a new day shows up.
     func refreshAllReminderSchedules() {
+        resetGlassesIfNewDay()
+        resetMedicineRewardsIfNewDay()
+
         if waterSettings.isEnabled {
             scheduleCurrentWaterReminders()
             refreshWaterMotivationsIfNeeded()
@@ -444,71 +402,84 @@ final class RemindersManager: ObservableObject {
             NotificationManager.shared.cancelWaterReminders()
         }
 
-        for medicine in medicines {
-            NotificationManager.shared.cancelMedicineReminders(id: medicine.id)
-            if medicine.isEnabled {
-                NotificationManager.shared.scheduleMedicineReminders(medicine)
-            }
-        }
+        medicines.forEach(scheduleOrCancelReminders)
+        // The app language may have changed.
+        publishWidget()
     }
 
     // MARK: - Persistence
 
     private func loadAll() {
-        let hasWaterData = UserDefaults.standard.data(forKey: waterKey) != nil
-        hasSavedWaterSettings = hasWaterData
-
-        if let data = UserDefaults.standard.data(forKey: waterKey),
-           let decoded = try? JSONDecoder().decode(WaterSettings.self, from: data) {
-            waterSettings = decoded
-        }
-        if let data = UserDefaults.standard.data(forKey: medicineKey),
-           let decoded = try? JSONDecoder().decode([MedicineReminder].self, from: data) {
-            medicines = decoded
-        }
-        if let data = UserDefaults.standard.data(forKey: motivationsKey),
-           let decoded = try? JSONDecoder().decode([String].self, from: data) {
-            waterMotivations = decoded
-        }
-        if let data = UserDefaults.standard.data(forKey: rewardsKey),
-           let decoded = try? JSONDecoder().decode(WaterRewardState.self, from: data) {
-            waterRewards = decoded
-        }
-        if let data = UserDefaults.standard.data(forKey: medicineRewardsKey),
-           let decoded = try? JSONDecoder().decode(MedicineRewardState.self, from: data) {
-            medicineRewards = decoded
-        }
+        hasSavedWaterSettings = defaults.data(forKey: key(waterKey)) != nil
+        show(snapshot(of: owner))
     }
 
-    private func persistWater() {
-        guard let data = try? JSONEncoder().encode(waterSettings) else { return }
-        UserDefaults.standard.set(data, forKey: waterKey)
-        enqueueCloudSync()
+    private func show(_ snapshot: ReminderSnapshot) {
+        waterSettings = snapshot.waterSettings
+        medicines = snapshot.medicines
+        waterMotivations = snapshot.waterMotivations
+        medicineRewards = snapshot.medicineRewards
+    }
+
+    /// What this device keeps for an account.
+    private func snapshot(of account: String?) -> ReminderSnapshot {
+        ReminderSnapshot(
+            waterSettings: stored(waterKey, of: account) ?? WaterSettings(),
+            medicines: stored(medicineKey, of: account) ?? [],
+            waterMotivations: stored(motivationsKey, of: account) ?? [],
+            medicineRewards: stored(medicineRewardsKey, of: account) ?? MedicineRewardState()
+        )
+    }
+
+    private func store(_ snapshot: ReminderSnapshot, of account: String) {
+        store(snapshot.waterSettings, waterKey, of: account)
+        store(snapshot.medicines, medicineKey, of: account)
+        store(snapshot.waterMotivations, motivationsKey, of: account)
+        store(snapshot.medicineRewards, medicineRewardsKey, of: account)
+    }
+
+    private func stored<Value: Decodable>(_ name: String, of account: String?) -> Value? {
+        defaults.data(forKey: key(name, of: account))
+            .flatMap { try? JSONDecoder().decode(Value.self, from: $0) }
+    }
+
+    private func store<Value: Encodable>(_ value: Value, _ name: String, of account: String?) {
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        defaults.set(data, forKey: key(name, of: account))
+    }
+
+    /// What the server and this device last had in common. What differs from it was
+    /// done here since; it is kept on disk, so an answer given just before iOS closes
+    /// the app still goes up later.
+    private func synced(of account: String) -> ReminderSnapshot? {
+        stored(syncedKey, of: account)
+    }
+
+    private func setSynced(_ snapshot: ReminderSnapshot, of account: String) {
+        store(snapshot, syncedKey, of: account)
+    }
+
+    private func persistWater(upload: Bool = true) {
+        store(waterSettings, waterKey, of: owner)
+        if upload { enqueueCloudSync() }
     }
 
     private func persistMedicines() {
-        guard let data = try? JSONEncoder().encode(medicines) else { return }
-        UserDefaults.standard.set(data, forKey: medicineKey)
+        store(medicines, medicineKey, of: owner)
         enqueueCloudSync()
     }
 
-    private func persistRewards() {
-        guard let data = try? JSONEncoder().encode(waterRewards) else { return }
-        UserDefaults.standard.set(data, forKey: rewardsKey)
-        enqueueCloudSync()
-    }
-
-    private func persistMedicineRewards() {
-        guard let data = try? JSONEncoder().encode(medicineRewards) else { return }
-        UserDefaults.standard.set(data, forKey: medicineRewardsKey)
-        enqueueCloudSync()
+    private func persistMedicineRewards(upload: Bool = true) {
+        store(medicineRewards, medicineRewardsKey, of: owner)
+        if upload { enqueueCloudSync() }
     }
 
     private func persistMotivations() {
-        guard let data = try? JSONEncoder().encode(waterMotivations) else { return }
-        UserDefaults.standard.set(data, forKey: motivationsKey)
+        store(waterMotivations, motivationsKey, of: owner)
         enqueueCloudSync()
     }
+
+    // MARK: - Cloud
 
     private func observeAuthChanges() {
         NotificationCenter.default.addObserver(
@@ -520,19 +491,23 @@ final class RemindersManager: ObservableObject {
             let userID = notification.userInfo?["userID"] as? String
             guard let userID, !userID.isEmpty else { return }
 
-            Task {
-                await self.loadCloudState(for: userID)
-            }
+            Task { await self.open(userID) }
         }
     }
 
+    private func open(_ userID: String) async {
+        if userID != owner { handOver(to: userID) }
+        syncWithCloud()
+    }
+
     private func enqueueCloudSync() {
-        guard Auth.auth().currentUser?.uid != nil else { return }
+        // Answered after a log-out, it goes up at the next sign-in.
+        guard let owner, Auth.auth().currentUser?.uid == owner else { return }
         cloudSyncTask?.cancel()
         cloudSyncTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 700_000_000)
             guard !Task.isCancelled else { return }
-            await self?.saveCloudState()
+            self?.syncWithCloud()
         }
     }
 
@@ -540,74 +515,87 @@ final class RemindersManager: ObservableObject {
         db.collection("user_states").document(userID)
     }
 
-    private func saveCloudState() async {
-        guard let userID = Auth.auth().currentUser?.uid else { return }
-        let payload = CloudReminderState(
-            waterSettings: waterSettings,
-            medicines: medicines,
-            waterMotivations: waterMotivations,
-            waterRewards: waterRewards,
-            medicineRewards: medicineRewards,
-            updatedAt: Date()
-        )
+    /// Takes over what was done on other devices and sends what was done here.
+    /// Called at every start and return to the app, and after every change.
+    func syncWithCloud() {
+        guard exchangeTask == nil else {
+            exchangesAgain = true
+            return
+        }
+        exchangeTask = Task {
+            repeat {
+                exchangesAgain = false
+                await exchangeWithCloud()
+            } while exchangesAgain
+            exchangeTask = nil
+        }
+    }
+
+    private func exchangeWithCloud() async {
+        guard !isCloudSyncPaused, let account = owner,
+              Auth.auth().currentUser?.uid == account else { return }
+        let sent = snapshot(of: account)
+        let known = synced(of: account)
 
         do {
-            let encoded = try JSONEncoder().encode(payload)
-            guard let jsonObject = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
-                throw NSError(domain: "RemindersManager", code: -1, userInfo: [NSLocalizedDescriptionKey: "Cloud payload encode failed."])
-            }
-            try await cloudDocumentRef(userID: userID).setData(jsonObject, merge: true)
+            let merged = try await Self.exchange(
+                sent,
+                base: known,
+                with: cloudDocumentRef(userID: account),
+                in: db
+            )
+
+            // Something may have been logged here while this was on its way.
+            let latest = snapshot(of: account)
+            let result = ReminderMerge.merge(local: latest, base: sent, server: CloudReminderState(merged))
+            setSynced(merged, of: account)
+            if account == owner { hasSavedWaterSettings = true }
+            guard result != latest else { return }
+
+            store(result, of: account)
+            guard account == owner else { return }
+            takeOver(result)
         } catch {
-            print("[RemindersManager] Cloud save failed: \(error)")
+            // Offline, for example. The next change or return to the app tries again.
+            print("[RemindersManager] Cloud sync failed: \(error)")
         }
     }
 
-    private func loadCloudState(for userID: String) async {
-        do {
-            let snapshot = try await cloudDocumentRef(userID: userID).getDocument()
-            guard snapshot.exists, let data = snapshot.data() else {
-                await saveCloudState()
-                return
+    /// Merges on the server in one step. A transaction fails offline instead of
+    /// waiting, so an old copy cannot arrive later and undo another device's changes.
+    private nonisolated static func exchange(
+        _ local: ReminderSnapshot,
+        base: ReminderSnapshot?,
+        with document: DocumentReference,
+        in db: Firestore
+    ) async throws -> ReminderSnapshot {
+        let merged = try await db.runTransaction { transaction, failure in
+            do {
+                let data = try transaction.getDocument(document).data() ?? [:]
+                let server = try CloudReminderState(document: data)
+                let merged = ReminderMerge.merge(local: local, base: base, server: server)
+                let changes = try server.changes(to: merged)
+                if !changes.isEmpty {
+                    // Each part replaces the one on the server; the others stay as they are.
+                    transaction.setData(changes, forDocument: document, mergeFields: Array(changes.keys))
+                }
+                return merged
+            } catch {
+                failure?.pointee = error as NSError
+                return nil
             }
-            let jsonData = try JSONSerialization.data(withJSONObject: data)
-            let decoded = try JSONDecoder().decode(CloudReminderState.self, from: jsonData)
-            applyCloudState(decoded)
-        } catch {
-            print("[RemindersManager] Cloud load failed: \(error)")
         }
+        guard let merged = merged as? ReminderSnapshot else { throw CocoaError(.coderInvalidValue) }
+        return merged
     }
 
-    private func applyCloudState(_ state: CloudReminderState) {
-        waterSettings = state.waterSettings
-        medicines = state.medicines
-        waterMotivations = state.waterMotivations
-        waterRewards = state.waterRewards
-        medicineRewards = state.medicineRewards
-        syncWaterRewardFeatures()
-
-        // Persist locally as cache without triggering additional network writes.
-        if let waterData = try? JSONEncoder().encode(waterSettings) {
-            UserDefaults.standard.set(waterData, forKey: waterKey)
+    private func takeOver(_ snapshot: ReminderSnapshot) {
+        // What was removed on another device stops ringing here too.
+        for medicine in medicines where !snapshot.medicines.contains(where: { $0.id == medicine.id }) {
+            NotificationManager.shared.cancelMedicineReminders(id: medicine.id)
         }
-        if let medData = try? JSONEncoder().encode(medicines) {
-            UserDefaults.standard.set(medData, forKey: medicineKey)
-        }
-        if let motivationData = try? JSONEncoder().encode(waterMotivations) {
-            UserDefaults.standard.set(motivationData, forKey: motivationsKey)
-        }
-        if let rewardData = try? JSONEncoder().encode(waterRewards) {
-            UserDefaults.standard.set(rewardData, forKey: rewardsKey)
-        }
-        if let medicineRewardData = try? JSONEncoder().encode(medicineRewards) {
-            UserDefaults.standard.set(medicineRewardData, forKey: medicineRewardsKey)
-        }
-
-        restoreSchedulesIfNeeded()
-    }
-
-    private func resetRewardsIfNewDay() {
-        guard !Calendar.current.isDateInToday(waterRewards.lastActionDate) else { return }
-        resetRewardsForNewDay()
+        show(snapshot)
+        startReminders()
     }
 
     private func resetMedicineRewardsIfNewDay() {
@@ -615,99 +603,25 @@ final class RemindersManager: ObservableObject {
         medicineRewards.todayTookActions = 0
         medicineRewards.todaySkippedActions = 0
         medicineRewards.lastActionDate = Date()
-        persistMedicineRewards()
-    }
-
-    private func resetRewardsForNewDay() {
-        waterRewards.todayDrankActions = 0
-        waterRewards.todaySkippedActions = 0
-        waterRewards.didAwardDailyGoalBonus = false
-        waterRewards.lastActionDate = Date()
-        persistRewards()
-    }
-
-    private func evaluateDailyGoalRewardIfNeeded() {
-        if waterSettings.glassesToday >= waterSettings.dailyGoalGlasses,
-           !waterRewards.didAwardDailyGoalBonus {
-            waterRewards.didAwardDailyGoalBonus = true
-            waterRewards.totalGoalCompletions += 1
-            earnDrops(5)
-            updateGoalStreak(date: Date())
-
-            // Reward a consistent week without making missed reminders punitive.
-            if waterRewards.currentStreakDays > 0 && waterRewards.currentStreakDays % 7 == 0 {
-                earnDrops(15)
-            }
-        }
-
-        persistRewards()
-    }
-
-    private func updateGoalStreak(date: Date) {
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: date)
-
-        if let last = waterRewards.lastGoalAchievedDate {
-            if calendar.isDate(last, inSameDayAs: today) {
-                return
-            }
-
-            if let yesterday = calendar.date(byAdding: .day, value: -1, to: today),
-               calendar.isDate(last, inSameDayAs: yesterday) {
-                waterRewards.currentStreakDays += 1
-            } else if hasUnlockedFlexibleStreak,
-                      let twoDaysAgo = calendar.date(byAdding: .day, value: -2, to: today),
-                      calendar.isDate(last, inSameDayAs: twoDaysAgo) {
-                waterRewards.currentStreakDays += 1
-            } else {
-                waterRewards.currentStreakDays = 1
-            }
-        } else {
-            waterRewards.currentStreakDays = 1
-        }
-
-        waterRewards.lastGoalAchievedDate = today
-        waterRewards.bestStreakDays = max(waterRewards.bestStreakDays, waterRewards.currentStreakDays)
-    }
-
-    private func earnDrops(_ amount: Int) {
-        guard amount > 0 else { return }
-        waterRewards.spendableDrops += amount
-        waterRewards.lifetimeDropsEarned += amount
-    }
-
-    private func spendDrops(_ amount: Int) {
-        guard amount > 0 else { return }
-        waterRewards.spendableDrops = max(0, waterRewards.spendableDrops - amount)
-    }
-
-    private func syncWaterRewardFeatures() {
-        NotificationManager.shared.configureWaterRewardFeatures(
-            snoozeUnlocked: hasUnlockedSmartSnooze
-        )
+        persistMedicineRewards(upload: false)
     }
 
     private func scheduleCurrentWaterReminders() {
         NotificationManager.shared.scheduleWaterReminders(
-            startTime: waterSettings.startTime,
-            endTime: waterSettings.endTime,
-            intervalMinutes: waterSettings.intervalMinutes,
+            minutes: scheduledWaterMinutes,
             dailyGoalLiters: waterSettings.dailyGoalLiters,
-            messages: waterMotivations,
-            glassesToday: waterSettings.glassesToday,
-            showsGoalProgress: hasUnlockedProgressCoach
+            messages: waterMotivations
         )
     }
 
     private func refreshWaterMotivationsIfNeeded() {
         guard motivationRefreshTask == nil else { return }
 
-        let defaults = UserDefaults.standard
         let now = Date()
-        let lastSuccess = defaults.object(forKey: motivationRefreshSuccessKey) as? Date
-        let lastAttempt = defaults.object(forKey: motivationRefreshAttemptKey) as? Date
+        let lastSuccess = defaults.object(forKey: key(motivationRefreshSuccessKey)) as? Date
+        let lastAttempt = defaults.object(forKey: key(motivationRefreshAttemptKey)) as? Date
         let needsMessages = waterMotivations.count < 6
-        let needsQualityUpgrade = defaults.integer(forKey: motivationPromptVersionKey)
+        let needsQualityUpgrade = defaults.integer(forKey: key(motivationPromptVersionKey))
             < currentMotivationPromptVersion
         let isWeeklyRefreshDue = lastSuccess.map {
             now.timeIntervalSince($0) >= 7 * 24 * 60 * 60
@@ -718,16 +632,5 @@ final class RemindersManager: ObservableObject {
 
         guard canRetry, needsMessages || needsQualityUpgrade || isWeeklyRefreshDue else { return }
         Task { await fetchAndRescheduleMotivations() }
-    }
-
-    private func restoreSchedulesIfNeeded() {
-        if hasSavedWaterSettings && waterSettings.isEnabled {
-            scheduleCurrentWaterReminders()
-            refreshWaterMotivationsIfNeeded()
-        }
-
-        for medicine in medicines where medicine.isEnabled {
-            NotificationManager.shared.scheduleMedicineReminders(medicine)
-        }
     }
 }

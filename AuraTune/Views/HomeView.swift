@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -6,8 +7,18 @@ struct HomeView: View {
     @EnvironmentObject var languageManager: LanguageManager
     @EnvironmentObject var favoritesManager: FavoritesManager
     @EnvironmentObject var historyManager: HistoryManager
+    @EnvironmentObject private var router: AppRouter
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @StateObject private var viewModel = HomeViewModel()
+    @State private var pageWidth: CGFloat = 0
+    @State private var wasInBackground = false
+    @ScaledMetric(relativeTo: .headline) private var moodTileWidth: CGFloat = 124
+    @ScaledMetric(relativeTo: .headline) private var moodTileHeight: CGFloat = 104
+    /// As wide as the numbers `SongRow` puts before a cover.
+    @ScaledMetric(relativeTo: .footnote) private var mixIndexWidth: CGFloat = AuraLayout.songIndexWidth
 
+    @ObservedObject private var social = SocialManager.shared
     private var isEnglish: Bool { languageManager.currentLanguage == "en" }
 
     private var greeting: String {
@@ -30,8 +41,11 @@ struct HomeView: View {
     }
 
     private var displayName: String {
-        let name = firebaseManager.userProfile?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return name.isEmpty ? "AuraTune" : name
+        firebaseManager.userProfile?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var title: String {
+        displayName.isEmpty ? greeting : "\(greeting), \(displayName)"
     }
 
     private var formattedDate: String {
@@ -42,308 +56,350 @@ struct HomeView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            AuraFixedHeaderLayout {
-                AuraPageHeader(
-                    eyebrow: formattedDate,
-                    title: displayName,
-                    subtitle: greeting,
-                    icon: "waveform",
-                    accent: .auraSecondary
-                )
-            } content: {
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(spacing: AuraMetrics.sectionSpacing) {
-                        profileSnapshot
+        AuraScreen(
+            eyebrow: formattedDate,
+            title: title,
+            compactTitle: isEnglish ? "Today" : "Bugün",
+            palette: .timeOfDay()
+        ) {
+            profileButton
+        } content: {
+            todaySection
 
-                        Group {
-                            if let suggestion = viewModel.dailySuggestion {
-                                featuredSong(suggestion)
-                            } else {
-                                suggestionPlaceholder
-                            }
-                        }
-
-                        dailyMixSection
-
-                        if let error = viewModel.errorMessage {
-                            errorPanel(message: error, retry: fetchSuggestion)
-                        }
-                    }
-                    .padding(.horizontal, AuraMetrics.pagePadding)
-                    .padding(.top, 20)
-                    .padding(.bottom, 32)
-                    .auraContentColumn()
-                }
-                .refreshable {
-                    guard let profile = firebaseManager.userProfile else { return }
-                    await viewModel.fetchDailySuggestion(profile: profile, refreshMix: false)
-                }
-            }
-            .navigationBarHidden(true)
-        }
-        .preferredColorScheme(.light)
-        .onAppear {
-            if let profile = firebaseManager.userProfile {
-                NotificationManager.shared.ensureDailyMusicNotification(
-                    for: profile,
-                    suggestion: viewModel.dailySuggestion
-                )
-            }
-
-            if viewModel.dailySuggestion == nil, !viewModel.isLoadingSuggestion {
-                fetchSuggestion()
-            } else {
-                fetchDailyMixIfNeeded()
-            }
-        }
-    }
-
-    private var profileSnapshot: some View {
-        HStack(spacing: 0) {
-            snapshotItem(
-                icon: "alarm.fill",
-                value: timeString(firebaseManager.userProfile?.wakeUpTime ?? Date()),
-                label: isEnglish ? "Wake up" : "Uyanma",
-                tint: .auraPrimary
-            )
-
-            snapshotDivider
-
-            snapshotItem(
-                icon: "music.note.list",
-                value: "\(firebaseManager.userProfile?.genres.count ?? 0)",
-                label: isEnglish ? "Genres" : "Tür",
-                tint: .auraSuccess
-            )
-
-            snapshotDivider
-
-            snapshotItem(
-                icon: "headphones",
-                value: platformShortName,
-                label: isEnglish ? "Service" : "Platform",
-                tint: .auraTertiary
-            )
-        }
-        .padding(.vertical, 14)
-        .background(Color.auraSurfaceVariant)
-        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous)
-                .stroke(Color.auraOutline.opacity(0.8), lineWidth: 1)
-        }
-    }
-
-    private var snapshotDivider: some View {
-        Rectangle()
-            .fill(Color.auraOutline)
-            .frame(width: 1, height: 38)
-    }
-
-    private func snapshotItem(icon: String, value: String, label: String, tint: Color) -> some View {
-        VStack(spacing: 5) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(tint)
-                Text(value)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(Color.auraOnSurface)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-            }
-            Text(label)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(Color.auraTextSecondary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func featuredSong(_ suggestion: SongSuggestion) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(isEnglish ? "TODAY'S PICK" : "GÜNÜN ÖNERİSİ")
-                        .font(.caption2.weight(.bold))
-                        .tracking(1.1)
-                        .foregroundStyle(Color.auraPrimary)
-                    Text(isEnglish ? "Selected for your day" : "Günün için seçildi")
-                        .font(.caption)
-                        .foregroundStyle(Color.auraTextSecondary)
-                }
-
-                Spacer()
-
-                iconButton(
-                    icon: "arrow.clockwise",
-                    label: isEnglish ? "Refresh suggestion" : "Öneriyi yenile",
-                    tint: .auraTextSecondary,
-                    isRotating: viewModel.isLoadingSuggestion,
+            if let error = viewModel.errorMessage {
+                AuraBanner(
+                    kind: .error,
+                    message: error,
+                    actionTitle: isEnglish ? "Retry" : "Tekrar dene",
                     action: fetchSuggestion
                 )
-
-                iconButton(
-                    icon: favoritesManager.isFavorite(suggestion) ? "heart.fill" : "heart",
-                    label: favoritesManager.isFavorite(suggestion)
-                        ? (isEnglish ? "Remove from favorites" : "Favorilerden çıkar")
-                        : (isEnglish ? "Add to favorites" : "Favorilere ekle"),
-                    tint: favoritesManager.isFavorite(suggestion) ? .auraDanger : .auraTextSecondary,
-                    action: { favoritesManager.toggleFavorite(suggestion) }
-                )
+                .padding(.top, 16 - AuraLayout.sectionSpacing)
             }
 
-            HStack(spacing: 16) {
-                albumTile(tint: .auraPrimary, size: 82)
+            moodSection
+            dailyMixSection
 
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(suggestion.title)
-                        .font(.auraTitle)
-                        .foregroundStyle(Color.auraOnSurface)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.78)
-                    Text(suggestion.artist)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Color.auraTextSecondary)
-                        .lineLimit(1)
+            if !recentSongs.isEmpty {
+                recentSection
+            }
+
+            widgetSection
+            ritualCard
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+        .refreshable {
+            guard let profile = firebaseManager.userProfile else { return }
+            await viewModel.refreshSuggestion(profile: profile).value
+        }
+        .onAppear {
+            if let profile = firebaseManager.userProfile {
+                viewModel.scheduleNotifications(for: profile)
+            }
+            refreshIfNeeded()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background {
+                wasInBackground = true
+                viewModel.suspend()
+            }
+            guard phase == .active, let profile = firebaseManager.userProfile else { return }
+            if wasInBackground {
+                wasInBackground = false
+                viewModel.resume(profile: profile)
+            } else {
+                viewModel.refreshIfNeeded(profile: profile)
+            }
+        }
+        .onChange(of: viewModel.dailySuggestion, initial: true) { _, song in
+            SocialManager.shared.homeSong = song
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+                .receive(on: RunLoop.main)
+        ) { _ in
+            refreshIfNeeded()
+        }
+    }
+
+    // MARK: - Header
+
+    private var profileButton: some View {
+        Button {
+            AuraHaptics.select()
+            router.selectedTab = .profile
+        } label: {
+            Text(social.card?.emoji ?? initials)
+                .font(social.card?.emoji == nil ? .system(.headline, design: .serif) : .system(size: 25))
+                .foregroundStyle(.white)
+                .frame(width: 46, height: 46)
+                .background {
+                    AuraBackdrop(palette: .sunrise)
+                        .clipShape(Circle())
+                        .shadow(color: .black.opacity(0.14), radius: 10, y: 5)
                 }
+                .overlay {
+                    Circle().strokeBorder(Color.white.opacity(0.55), lineWidth: 1.5)
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(AuraPressStyle(scale: 0.92))
+        .accessibilityLabel(isEnglish ? "Profile" : "Profil")
+    }
+
+    private var initials: String {
+        guard let first = displayName.first else { return "♪" }
+        return String(first).uppercased(with: Locale(identifier: languageManager.currentLanguage))
+    }
+
+    // MARK: - Today's pick
+
+    private var todaySection: some View {
+        ZStack(alignment: .top) {
+            if let suggestion = viewModel.dailySuggestion {
+                SongHeroCard(
+                    song: suggestion,
+                    eyebrow: isEnglish ? "Today's pick" : "Günün önerisi"
+                ) {
+                    refreshButton
+                }
+                .transition(.opacity)
+            } else if viewModel.isLoadingSuggestion {
+                SongHeroSkeleton(
+                    title: isEnglish ? "Finding today's track" : "Günün şarkısı seçiliyor",
+                    message: isEnglish ? "This can take a moment." : "Bu işlem kısa bir süre alabilir.",
+                    palette: .timeOfDay()
+                )
+                .transition(.opacity)
+            } else {
+                emptyPick
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.35), value: viewModel.dailySuggestion == nil)
+        .animation(.easeInOut(duration: 0.35), value: viewModel.isLoadingSuggestion)
+    }
+
+    private var refreshButton: some View {
+        Button {
+            // Not disabled while it works: a disabled button lets the tap fall
+            // through to the card, which would open the song.
+            guard !viewModel.isLoadingSuggestion else { return }
+            AuraHaptics.tap()
+            fetchSuggestion()
+        } label: {
+            ZStack {
+                if viewModel.isLoadingSuggestion {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.white)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .frame(width: AuraLayout.minTap, height: AuraLayout.minTap)
+            .background(Color.black.opacity(0.24), in: Circle())
+            .overlay {
+                Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+            }
+            .contentShape(Circle())
+        }
+        .buttonStyle(AuraPressStyle(scale: 0.9))
+        .accessibilityLabel(isEnglish ? "Refresh suggestion" : "Öneriyi yenile")
+        .accessibilityValue(
+            viewModel.isLoadingSuggestion ? (isEnglish ? "Refreshing" : "Yenileniyor") : ""
+        )
+    }
+
+    private var emptyPick: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            AuraOnAuraBadge(
+                text: isEnglish ? "Today's pick" : "Günün önerisi",
+                systemImage: "sun.max.fill"
+            )
+
+            Text(isEnglish ? "Your daily pick awaits" : "Günlük önerin seni bekliyor")
+                .font(.auraTitle1)
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 56)
+
+            Text(isEnglish
+                 ? "One song a day, shaped by the genres you love."
+                 : "Her gün bir şarkı, sevdiğin türlere göre seçilir.")
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.88))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 8)
+
+            Button(action: fetchSuggestion) {
+                Label(isEnglish ? "Find my song" : "Şarkımı bul", systemImage: "sparkles")
+            }
+            .buttonStyle(AuraOnAuraButtonStyle())
+            .padding(.top, 24)
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            ZStack {
+                AuraBackdrop(palette: .timeOfDay(), animated: true)
+                AuraLegibilityScrim()
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
+        .shadow(color: .black.opacity(0.18), radius: 24, y: 14)
+        .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: - Moods
+
+    private var moodSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            AuraSectionHeader(
+                eyebrow: isEnglish ? "Discover" : "Keşfet",
+                title: isEnglish ? "How do you feel?" : "Nasıl hissediyorsun?"
+            ) {
+                AuraSectionAction(
+                    title: isEnglish ? "All" : "Tümü",
+                    systemImage: "chevron.right",
+                    iconTrailing: true
+                ) {
+                    router.openDiscover()
+                }
+            }
+
+            shelf {
+                HStack(spacing: 12) {
+                    ForEach(Mood.all) { mood in
+                        moodTile(mood)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            .padding(.vertical, -4)
+        }
+    }
+
+    /// A row that begins at the edge of the column and scrolls across the whole
+    /// page: on iPad it runs on past the column instead of being cut off.
+    private func shelf<Row: View>(@ViewBuilder _ row: () -> Row) -> some View {
+        let columnInset = max(0, (pageWidth - AuraLayout.contentMaxWidth) / 2)
+
+        return ScrollView(.horizontal) { row() }
+            .scrollIndicators(.hidden)
+            .contentMargins(.horizontal, AuraLayout.pagePadding + columnInset, for: .scrollContent)
+            // As wide as the page, because only what lies inside can be tapped.
+            .containerRelativeFrame(.horizontal)
+            // Keeps the column at its own width.
+            .frame(minWidth: 0, maxWidth: .infinity)
+    }
+
+    private func moodTile(_ mood: Mood) -> some View {
+        Button {
+            AuraHaptics.select()
+            router.openDiscover(moodKey: mood.nameKey)
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                Image(systemName: mood.symbol)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(height: 26, alignment: .top)
 
                 Spacer(minLength: 0)
+
+                Text(mood.name(isEnglish: isEnglish))
+                    .font(.system(.headline, design: .serif))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
-
-            Text(suggestion.message)
-                .font(.subheadline)
-                .foregroundStyle(Color.auraTextSecondary)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Button {
-                openMusicApp(title: suggestion.title, artist: suggestion.artist)
-            } label: {
-                Label(isEnglish ? "Start listening" : "Dinlemeye başla", systemImage: "play.fill")
-            }
-            .buttonStyle(M3FilledButton())
-        }
-        .auraCardSurface()
-    }
-
-    private func iconButton(
-        icon: String,
-        label: String,
-        tint: Color,
-        isRotating: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: AuraMetrics.minimumTapTarget, height: AuraMetrics.minimumTapTarget)
-                .background(Color.auraSurface)
-                .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-                .rotationEffect(.degrees(isRotating ? 360 : 0))
-                .animation(isRotating ? .linear(duration: 1).repeatForever(autoreverses: false) : .default, value: isRotating)
-        }
-        .buttonStyle(.plain)
-        .disabled(isRotating)
-        .accessibilityLabel(label)
-    }
-
-    private func albumTile(tint: Color, size: CGFloat) -> some View {
-        ZStack {
-            Color.auraDeepAccent
-            LinearGradient(
-                colors: [tint.opacity(0.85), Color.auraSecondary.opacity(0.5), .clear],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            Image(systemName: "waveform")
-                .font(.system(size: size * 0.3, weight: .semibold))
-                .foregroundStyle(.white)
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-        .accessibilityHidden(true)
-    }
-
-    private var suggestionPlaceholder: some View {
-        VStack(spacing: 18) {
-            if viewModel.isLoadingSuggestion {
-                ProgressView()
-                    .controlSize(.large)
-                    .tint(.auraPrimary)
-                Text(isEnglish ? "Finding today's track" : "Günün şarkısı seçiliyor")
-                    .font(.auraSectionTitle)
-                    .foregroundStyle(Color.auraOnSurface)
-                Text(isEnglish ? "This can take a moment." : "Bu işlem kısa bir süre alabilir.")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.auraTextSecondary)
-            } else {
-                AuraEmptyState(
-                    icon: "sparkles",
-                    title: isEnglish ? "Your daily pick awaits" : "Günlük önerin hazır değil",
-                    message: isEnglish
-                        ? "Generate a song shaped by your profile."
-                        : "Profiline göre seçilen şarkını oluştur.",
-                    tint: .auraPrimary
-                )
-                .padding(.vertical, -20)
-
-                Button(action: fetchSuggestion) {
-                    Label(isEnglish ? "Find my song" : "Şarkımı bul", systemImage: "sparkles")
+            .padding(14)
+            .frame(width: min(moodTileWidth, 220), height: min(moodTileHeight, 184), alignment: .leading)
+            .background {
+                ZStack {
+                    AuraBackdrop(palette: mood.palette)
+                    AuraLegibilityScrim()
                 }
-                .buttonStyle(M3FilledButton())
             }
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
-        .frame(maxWidth: .infinity, minHeight: 220)
-        .auraCardSurface()
+        .buttonStyle(AuraPressStyle())
+        .accessibilityLabel(mood.name(isEnglish: isEnglish))
+        .accessibilityHint(isEnglish ? "Finds a song for this mood" : "Bu ruh haline göre şarkı bulur")
     }
 
-    @ViewBuilder
+    // MARK: - Daily mix
+
     private var dailyMixSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("DAILY MIX")
-                        .font(.caption2.weight(.bold))
-                        .tracking(1.1)
-                        .foregroundStyle(Color.auraTertiary)
-                    Text(isEnglish ? "More for your queue" : "Sıran için daha fazlası")
-                        .font(.auraTitle)
-                        .foregroundStyle(Color.auraOnSurface)
-                }
-                Spacer()
-
+        VStack(alignment: .leading, spacing: 16) {
+            AuraSectionHeader(
+                // Written in capitals: Turkish upper-casing would dot the I's.
+                eyebrow: "DAILY MIX",
+                title: isEnglish ? "More for your queue" : "Sıran için daha fazlası"
+            ) {
                 if !viewModel.dailyMix.isEmpty {
-                    Button {
-                        refreshMix()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Color.auraTertiary)
-                            .frame(width: AuraMetrics.minimumTapTarget, height: AuraMetrics.minimumTapTarget)
-                    }
+                    AuraSectionAction(
+                        title: isEnglish ? "Refresh" : "Yenile",
+                        systemImage: "arrow.clockwise",
+                        isBusy: viewModel.isLoadingMix,
+                        action: refreshMix
+                    )
                     .accessibilityLabel(isEnglish ? "Refresh mix" : "Mix'i yenile")
                 }
             }
 
-            if viewModel.isLoadingMix {
-                mixLoadingView
+            if viewModel.isLoadingMix || (viewModel.isLoadingSuggestion && viewModel.dailyMix.isEmpty) {
+                VStack(spacing: 0) {
+                    ForEach(0..<5, id: \.self) { index in
+                        SongRowSkeleton()
+                        if index < 4 { AuraDivider(leading: 60) }
+                    }
+                }
+                .auraCard(padding: 14)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(isEnglish ? "Building your mix" : "Mix'in hazırlanıyor")
             } else if !viewModel.dailyMix.isEmpty {
-                mixList(viewModel.dailyMix)
+                VStack(spacing: 0) {
+                    ForEach(Array(viewModel.dailyMix.enumerated()), id: \.element.stableKey) { index, song in
+                        SongRow(song: song, index: index + 1)
+                        if index < viewModel.dailyMix.count - 1 {
+                            AuraDivider(leading: dynamicTypeSize.isAccessibilitySize ? 60 : 72 + mixIndexWidth)
+                        }
+                    }
+                }
+                .auraCard(padding: 14)
+
+                // The mix on screen stays when a new one could not be built.
+                if let error = viewModel.mixErrorMessage {
+                    AuraBanner(
+                        kind: .error,
+                        message: error,
+                        actionTitle: isEnglish ? "Retry" : "Tekrar dene",
+                        action: refreshMix
+                    )
+                }
             } else if let error = viewModel.mixErrorMessage {
-                mixPlaceholder(message: error, buttonTitle: isEnglish ? "Try again" : "Tekrar dene", action: refreshMix)
+                mixPlaceholder(
+                    icon: "exclamationmark.circle",
+                    message: error,
+                    buttonTitle: isEnglish ? "Try again" : "Tekrar dene",
+                    action: refreshMix
+                )
             } else if viewModel.dailySuggestion != nil {
                 mixPlaceholder(
+                    icon: "music.note.list",
                     message: isEnglish ? "Your mix is ready to be built." : "Mix'in oluşturulmaya hazır.",
                     buttonTitle: isEnglish ? "Build mix" : "Mix oluştur",
-                    action: fetchDailyMixIfNeeded
+                    action: refreshMix
                 )
             } else {
                 mixPlaceholder(
-                    message: isEnglish ? "Your mix will appear after today's pick." : "Mix'in günün önerisinden sonra burada görünecek.",
+                    icon: "music.note.list",
+                    message: isEnglish
+                        ? "Your mix will appear after today's pick."
+                        : "Mix'in günün önerisinden sonra burada görünecek.",
                     buttonTitle: isEnglish ? "Find today's track" : "Günün şarkısını bul",
                     action: fetchSuggestion
                 )
@@ -351,117 +407,129 @@ struct HomeView: View {
         }
     }
 
-    private var mixLoadingView: some View {
-        HStack(spacing: 12) {
-            ProgressView()
-                .tint(.auraTertiary)
-            Text(isEnglish ? "Building your mix..." : "Mix'in hazırlanıyor...")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Color.auraTextSecondary)
-            Spacer()
+    private func mixPlaceholder(
+        icon: String,
+        message: String,
+        buttonTitle: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 14) {
+                AuraIconTile(systemName: icon, tint: .auraSky)
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.auraInkSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Button(buttonTitle, action: action)
+                .buttonStyle(AuraSecondaryButtonStyle())
         }
-        .auraCardSurface()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .auraCard()
     }
 
-    private func mixList(_ songs: [SongSuggestion]) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
-                HStack(spacing: 11) {
-                    Text(String(format: "%02d", index + 1))
-                        .font(.caption2.monospacedDigit().weight(.bold))
-                        .foregroundStyle(Color.auraTextSecondary)
-                        .frame(width: 22)
+    // MARK: - Recently suggested
 
-                    albumTile(tint: index.isMultiple(of: 2) ? .auraTertiary : .auraPrimary, size: 42)
+    /// Earlier suggestions, newest first, without today's pick or the mix.
+    private var recentSongs: [SongSuggestion] {
+        var seen = Set(viewModel.dailyMix.map(\.stableKey))
+        if let today = viewModel.dailySuggestion {
+            seen.insert(today.stableKey)
+        }
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(song.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color.auraOnSurface)
-                            .lineLimit(1)
-                        Text(song.artist)
-                            .font(.caption)
-                            .foregroundStyle(Color.auraTextSecondary)
-                            .lineLimit(1)
+        var songs: [SongSuggestion] = []
+        for entry in historyManager.history where seen.insert(entry.song.stableKey).inserted {
+            songs.append(entry.song)
+            if songs.count == 10 { break }
+        }
+        return songs
+    }
+
+    private var recentSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            AuraSectionHeader(
+                eyebrow: isEnglish ? "History" : "Geçmiş",
+                title: isEnglish ? "Recently suggested" : "Son önerilenler"
+            ) {
+                AuraSectionAction(
+                    title: isEnglish ? "All" : "Tümü",
+                    systemImage: "chevron.right",
+                    iconTrailing: true
+                ) {
+                    router.openLibrary(.history)
+                }
+            }
+
+            shelf {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(recentSongs) { song in
+                        SongCard(song: song)
                     }
-
-                    Spacer(minLength: 2)
-
-                    Button {
-                        favoritesManager.toggleFavorite(song)
-                    } label: {
-                        Image(systemName: favoritesManager.isFavorite(song) ? "heart.fill" : "heart")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(favoritesManager.isFavorite(song) ? Color.auraDanger : Color.auraTextSecondary)
-                            .frame(width: AuraMetrics.minimumTapTarget, height: AuraMetrics.minimumTapTarget)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(isEnglish ? "Toggle favorite" : "Favoriyi değiştir")
-
-                    Button {
-                        openMusicApp(title: song.title, artist: song.artist)
-                    } label: {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: AuraMetrics.minimumTapTarget, height: AuraMetrics.minimumTapTarget)
-                            .background(Color.auraDeepAccent)
-                            .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(isEnglish ? "Play \(song.title)" : "\(song.title) parçasını çal")
                 }
                 .padding(.vertical, 10)
+            }
+            .padding(.vertical, -10)
+        }
+    }
 
-                if index < songs.count - 1 {
-                    Divider()
+    // MARK: - Widget
+
+    private var widgetSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            AuraSectionHeader(
+                // In capitals: Turkish upper-casing would dot the I.
+                eyebrow: "WIDGET",
+                title: isEnglish ? "Today's pick, at a glance" : "Günün önerisi ana ekranında"
+            )
+            WidgetPromoCard(kind: .daily, isEnglish: isEnglish)
+        }
+    }
+
+    // MARK: - Morning ritual
+
+    private var ritualCard: some View {
+        Button {
+            AuraHaptics.select()
+            router.selectedTab = .profile
+        } label: {
+            HStack(spacing: 14) {
+                AuraIconTile(systemName: "alarm.fill", tint: .auraSun, size: 44)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(isEnglish ? "Your morning ritual" : "Sabah ritüelin")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Color.auraInk)
+                    Text(ritualSummary)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.auraInkSoft)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(Color.auraInkFaint)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .auraCard(padding: 16)
+            .contentShape(RoundedRectangle(cornerRadius: AuraLayout.cardRadius, style: .continuous))
         }
-        .auraCardSurface()
+        .buttonStyle(AuraPressStyle(scale: 0.985))
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(isEnglish ? "Opens your profile" : "Profilini açar")
     }
 
-    private func mixPlaceholder(message: String, buttonTitle: String, action: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(message)
-                .font(.subheadline)
-                .foregroundStyle(Color.auraTextSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button(action: action) {
-                Label(buttonTitle, systemImage: "music.note.list")
-            }
-            .buttonStyle(M3TonalButton())
-        }
-        .auraCardSurface()
-    }
+    private var ritualSummary: String {
+        let time = timeString(firebaseManager.userProfile?.wakeUpTime ?? Date())
+        let platform = MusicPlatform(profileValue: firebaseManager.userProfile?.platform).name
+        let genreCount = firebaseManager.userProfile?.genres.count ?? 0
 
-    private func errorPanel(message: String, retry: @escaping () -> Void) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-            Text(message)
-                .font(.footnote)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Button(isEnglish ? "Retry" : "Tekrar", action: retry)
-                .font(.footnote.weight(.bold))
-        }
-        .foregroundStyle(Color.auraDanger)
-        .padding(14)
-        .background(Color.auraDanger.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: AuraMetrics.cardRadius, style: .continuous)
-                .stroke(Color.auraDanger.opacity(0.2), lineWidth: 1)
-        }
-    }
-
-    private var platformShortName: String {
-        switch firebaseManager.userProfile?.platform {
-        case "Apple Music": return "Apple"
-        case "YouTube Music": return "YouTube"
-        case let platform?: return platform
-        case nil: return "-"
-        }
+        // No Turkish case suffix after the time: it would change with every minute.
+        return isEnglish
+            ? "Every day at \(time) · \(platform) · \(genreCount) \(genreCount == 1 ? "genre" : "genres")"
+            : "Her gün \(time) · \(platform) · \(genreCount) tür"
     }
 
     private func timeString(_ date: Date) -> String {
@@ -471,46 +539,20 @@ struct HomeView: View {
         return formatter.string(from: date)
     }
 
-    private func fetchSuggestion() {
+    // MARK: - Actions
+
+    private func refreshIfNeeded() {
         guard let profile = firebaseManager.userProfile else { return }
-        Task { await viewModel.fetchDailySuggestion(profile: profile, refreshMix: false) }
+        viewModel.refreshIfNeeded(profile: profile)
     }
 
-    private func fetchDailyMixIfNeeded() {
-        guard let profile = firebaseManager.userProfile,
-              let suggestion = viewModel.dailySuggestion,
-              !viewModel.isLoadingMix,
-              viewModel.dailyMix.isEmpty else { return }
-
-        Task { await viewModel.fetchDailyMix(profile: profile, excluding: suggestion) }
+    private func fetchSuggestion() {
+        guard let profile = firebaseManager.userProfile else { return }
+        viewModel.refreshSuggestion(profile: profile)
     }
 
     private func refreshMix() {
-        guard let profile = firebaseManager.userProfile,
-              let suggestion = viewModel.dailySuggestion,
-              !viewModel.isLoadingMix else { return }
-
-        Task { await viewModel.fetchDailyMix(profile: profile, excluding: suggestion) }
-    }
-
-    private func openMusicApp(title: String, artist: String) {
-        let platform = firebaseManager.userProfile?.platform ?? "Spotify"
-
-        Task {
-            let resolved = await MusicPlaybackResolver.shared.resolvePlaybackURLs(
-                title: title,
-                artist: artist,
-                platform: platform
-            )
-
-            if let appURL = resolved.appURL, UIApplication.shared.canOpenURL(appURL) {
-                UIApplication.shared.open(appURL, options: [:], completionHandler: nil)
-                return
-            }
-
-            if let webURL = resolved.webURL {
-                UIApplication.shared.open(webURL, options: [:], completionHandler: nil)
-            }
-        }
+        guard let profile = firebaseManager.userProfile else { return }
+        viewModel.refreshMix(profile: profile)
     }
 }
