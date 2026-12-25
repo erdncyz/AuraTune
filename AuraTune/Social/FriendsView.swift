@@ -321,18 +321,36 @@ struct PersonAvatar: View {
 
 struct PersonRow<Trailing: View>: View {
     let person: SocialPerson
+    /// Very large text leaves no room for the name next to buttons; they go below it.
+    var stacksForLargeText = true
     @ViewBuilder var trailing: () -> Trailing
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        if stacksForLargeText && dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) {
+                identity
+                trailing()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(spacing: 12) {
+                identity
+                trailing()
+            }
+        }
+    }
+
+    private var identity: some View {
         HStack(spacing: 12) {
             PersonAvatar(person: person)
             VStack(alignment: .leading, spacing: 2) {
-                Text(person.name).font(.headline).foregroundStyle(Color.auraInk).lineLimit(1)
-                Text(verbatim: "@\(person.username)").font(.caption).foregroundStyle(Color.auraInkSoft).lineLimit(1)
+                Text(person.name).font(.headline).foregroundStyle(Color.auraInk)
+                Text(verbatim: "@\(person.username)").font(.caption).foregroundStyle(Color.auraInkSoft)
             }
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
             .accessibilityElement(children: .combine)
             Spacer(minLength: 0)
-            trailing()
         }
     }
 }
@@ -353,7 +371,7 @@ private struct FriendCard: View {
 
         VStack(alignment: .leading, spacing: 16) {
             Button(action: onOpen) {
-                PersonRow(person: person) {
+                PersonRow(person: person, stacksForLargeText: false) {
                     if let glasses = day?.glasses, let goal = day?.goal {
                         ZStack {
                             AuraProgressRing(progress: Double(glasses) / Double(goal), lineWidth: 5)

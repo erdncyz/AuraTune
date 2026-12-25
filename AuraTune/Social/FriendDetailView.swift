@@ -232,21 +232,24 @@ struct SocialSettingsSection: View {
             VStack(spacing: 16) {
                 AuraSettingRow(
                     systemImage: "at", title: isEnglish ? "Username" : "Kullanıcı adı",
-                    subtitle: social.card.map { "@\($0.username)" }
+                    subtitle: social.card.map { "@\($0.username)" },
+                    stacksControl: true
                 ) {
                     Button(isEnglish ? "Change" : "Değiştir") { editsUsername = true }
                         .buttonStyle(SocialPillStyle(isQuiet: true))
                 }
                 AuraSettingRow(
                     systemImage: "drop.fill", tint: .auraWater,
-                    title: isEnglish ? "Share water" : "Su miktarımı paylaş"
+                    title: isEnglish ? "Share water" : "Su miktarımı paylaş",
+                    stacksControl: true
                 ) {
                     Toggle("", isOn: Binding(get: { social.showsWater }, set: social.setShowsWater)).labelsHidden()
                         .accessibilityLabel(isEnglish ? "Share water" : "Su miktarımı paylaş")
                 }
                 AuraSettingRow(
                     systemImage: "heart.fill", tint: .auraNegative,
-                    title: isEnglish ? "Share liked songs" : "Beğendiğim şarkıları paylaş"
+                    title: isEnglish ? "Share liked songs" : "Beğendiğim şarkıları paylaş",
+                    stacksControl: true
                 ) {
                     Toggle("", isOn: Binding(get: { social.showsLikes }, set: social.setShowsLikes)).labelsHidden()
                         .accessibilityLabel(isEnglish ? "Share liked songs" : "Beğendiğim şarkıları paylaş")
@@ -254,7 +257,8 @@ struct SocialSettingsSection: View {
                 ForEach(social.blocks) { block in
                     AuraSettingRow(
                         systemImage: "hand.raised.fill", tint: .auraInkSoft,
-                        title: block.name, subtitle: isEnglish ? "Blocked" : "Engellendi"
+                        title: block.name, subtitle: isEnglish ? "Blocked" : "Engellendi",
+                        stacksControl: true
                     ) {
                         Button(isEnglish ? "Unblock" : "Kaldır") {
                             Task {
