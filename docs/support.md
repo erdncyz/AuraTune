@@ -26,8 +26,10 @@ Need help with AuraTune? You're in the right place.
 - Open the app → Profile (Profil) tab → make your changes → tap Save.
 
 **How do I delete my data?**
-- Delete the app to remove all local data.
-- For data stored on our backend, contact us using the email below.
+- Open the app → Profile tab → Delete account, at the bottom of the page. This permanently deletes your account and everything stored with it.
+
+**I forgot my password.**
+- On the sign-in screen, tap "Forgot password?" and enter your email. We will send you a reset link; check your spam folder too.
 
 ## Contact
 
@@ -54,7 +56,9 @@ We typically respond within a few business days.
 - Ayarlar'dan tercih ettiğin platformu değiştirebilirsin.
 
 **Verilerimi nasıl silerim?**
-- Uygulamayı sil — tüm yerel veriler kaldırılır.
-- Sunucudaki verilerin silinmesi için aşağıdaki e-postadan bize ulaş.
+- Uygulamada Profil sekmesi → en altta Hesabı sil. Hesabın ve onunla saklanan her şey kalıcı olarak silinir.
+
+**Şifremi unuttum.**
+- Giriş ekranında "Şifremi unuttum"a dokunup e-postanı yaz. Sana bir sıfırlama bağlantısı göndeririz; spam klasörüne de bak.
 
 İletişim: [GitHub Issues](https://github.com/erdncyz/AuraTune/issues)

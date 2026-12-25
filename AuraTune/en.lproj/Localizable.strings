@@ -102,7 +102,7 @@
 "auth.error.appleNonceMissing" = "Apple nonce is missing. Please try again.";
 "auth.error.appleTokenMissing" = "Apple token could not be read.";
 "auth.error.resetEmailRequired" = "Email is required for password reset.";
-"auth.info.resetSent" = "Password reset link has been sent.";
+"auth.info.resetSent" = "If an account uses this address, a reset link is on its way. Check your spam folder too.";
 "auth.error.unexpected" = "An unexpected error occurred.";
 "auth.error.invalidEmail" = "Invalid email address.";
 "auth.error.wrongPassword" = "Wrong password.";
@@ -115,6 +115,13 @@
 "auth.error.network" = "No internet connection.";
 "auth.error.reauthRequired" = "Please sign in again to continue.";
 "auth.error.simulatorKeychain" = "Simulator cannot access secure keychain for this Firebase sign-in. Try resetting the simulator or test on a real device.";
+"auth.reset.title" = "Reset your password";
+"auth.reset.subtitle" = "Enter your email and we will send you a link to choose a new password.";
+"auth.reset.send" = "Send link";
+"auth.social.apple" = "Continue with Apple";
+"auth.error.socialFailed" = "Sign-in could not be completed. Please try again.";
+"auth.error.otherProvider" = "This email is already registered. Sign in the way you did before.";
+"auth.error.accountMismatch" = "This is a different account. Choose the one you signed in with.";
 
 "medicine.rewards.title" = "Today's medicine log";
 "medicine.rewards.action.took" = "Taken";

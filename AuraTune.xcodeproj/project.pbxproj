@@ -13,6 +13,7 @@
 		A17A00000000000000000001 /* AuraTuneWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A17A00000000000000000002 /* AuraTuneWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A17B00000000000000000004 /* FirebaseMessaging in Frameworks */ = {isa = PBXBuildFile; productRef = A17B00000000000000000005 /* FirebaseMessaging */; };
 		A17B00000000000000000006 /* AuraTuneWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = A17B00000000000000000001 /* AuraTuneWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A17C00000000000000000003 /* GoogleSignIn in Frameworks */ = {isa = PBXBuildFile; productRef = A17C00000000000000000002 /* GoogleSignIn */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -105,6 +106,7 @@
 				BA9B50742FBDECC300B87C29 /* FirebaseAuth in Frameworks */,
 				BA9B50762FBDECC300B87C29 /* FirebaseFirestore in Frameworks */,
 				A17B00000000000000000004 /* FirebaseMessaging in Frameworks */,
+				A17C00000000000000000003 /* GoogleSignIn in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -178,6 +180,7 @@
 				BA9B50732FBDECC300B87C29 /* FirebaseAuth */,
 				BA9B50752FBDECC300B87C29 /* FirebaseFirestore */,
 				A17B00000000000000000005 /* FirebaseMessaging */,
+				A17C00000000000000000002 /* GoogleSignIn */,
 			);
 			productName = AuraTune;
 			productReference = BA7DB5582F9A74CB0013F54D /* AuraTune.app */;
@@ -258,6 +261,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				BA9B50722FBDECC300B87C29 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
+				A17C00000000000000000001 /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = BA7DB5592F9A74CB0013F54D /* Products */;
@@ -462,12 +466,12 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Config/AuraTune.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = H75Z7U427Y;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/AuraTune-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = AuraTune;
-				INFOPLIST_KEY_CFBundleURLTypes = "{\n    CFBundleTypeRole = Editor;\n    CFBundleURLSchemes =     (\n        \"com.googleusercontent.apps.1002120538729-61tnis9amnhg8o5gpc62ifltac4optsg\"\n    );\n}";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationQueriesSchemes = "spotify music youtubemusic";
 				INFOPLIST_KEY_NSUserNotificationsUsageDescription = "AuraTune sends a daily morning song notification at the time you choose.";
@@ -501,12 +505,12 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Config/AuraTune.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = H75Z7U427Y;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/AuraTune-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = AuraTune;
-				INFOPLIST_KEY_CFBundleURLTypes = "{\n    CFBundleTypeRole = Editor;\n    CFBundleURLSchemes =     (\n        \"com.googleusercontent.apps.1002120538729-61tnis9amnhg8o5gpc62ifltac4optsg\"\n    );\n}";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationQueriesSchemes = "spotify music youtubemusic";
 				INFOPLIST_KEY_NSUserNotificationsUsageDescription = "AuraTune sends a daily morning song notification at the time you choose.";
@@ -539,7 +543,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/AuraTuneWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = H75Z7U427Y;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/AuraTuneWidgets-Info.plist";
@@ -566,7 +570,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/AuraTuneWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = H75Z7U427Y;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/AuraTuneWidgets-Info.plist";
@@ -592,7 +596,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = H75Z7U427Y;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = AuraTune;
@@ -622,7 +626,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = H75Z7U427Y;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = AuraTune;
@@ -697,6 +701,14 @@
 				minimumVersion = 12.13.0;
 			};
 		};
+		A17C00000000000000000001 /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/google/GoogleSignIn-iOS.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 10.1.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -714,6 +726,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = BA9B50722FBDECC300B87C29 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
 			productName = FirebaseMessaging;
+		};
+		A17C00000000000000000002 /* GoogleSignIn */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A17C00000000000000000001 /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */;
+			productName = GoogleSignIn;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -16,7 +16,7 @@ AuraTune ("we", "our", or "the app") is built and maintained by Erdinç Yılmaz.
 AuraTune only collects the minimum information needed to deliver its core functionality:
 
 - **Profile data you provide**: name, preferred wake-up time, favorite music genres, and selected music platform (Spotify, Apple Music, or YouTube Music).
-- **Account data**: the email address you register with, used only to sign you in.
+- **Account data**: the email address you register with, used only to sign you in. If you continue with Apple or Google, we receive your name and email address from them (with Apple you can hide your email). We never see your Apple or Google password.
 - **Friends**: your username, name and profile emoji, who you follow each other with, whom you blocked, and what you send to friends (water reminders and songs).
 - **What friends see**: today's number of glasses and your goal, and your last 50 liked songs. Only people you accepted see them, and each can be turned off in Profile. Medicine reminders are never shared.
 - **Notification address**: a device token, so a friend's reminder can reach you.
@@ -60,7 +60,8 @@ We do **not** use your information for advertising, profiling, or behavioral tra
 AuraTune uses the following third-party services. Each has its own privacy policy:
 
 - **Google Gemini API** — receives anonymized prompts (genres + time) to generate song suggestions. [Google Privacy Policy](https://policies.google.com/privacy)
-- **Firebase** — stores your profile data securely. [Firebase Privacy Policy](https://firebase.google.com/support/privacy)
+- **Sign in with Apple and Google Sign-In** — used only if you choose them to sign in.
+- **Firebase** — signs you in and stores your profile data securely. [Firebase Privacy Policy](https://firebase.google.com/support/privacy)
 - **Cloudflare** — runs the server that delivers friends' notifications. [Cloudflare Privacy Policy](https://www.cloudflare.com/privacypolicy/)
 - **Apple Push / Local Notifications** — used to deliver your morning notification. Governed by Apple's privacy policy.
 
@@ -120,7 +121,7 @@ AuraTune, Erdinç Yılmaz tarafından geliştirilmiş ve sürdürülmektedir. Bu
 ## 1. Topladığımız Bilgiler
 
 - **Senin sağladığın profil bilgileri**: isim, uyanma saati, favori müzik türleri, seçtiğin müzik platformu.
-- **Hesap bilgisi**: kayıt olduğun e-posta adresi; yalnızca giriş için kullanılır.
+- **Hesap bilgisi**: kayıt olduğun e-posta adresi; yalnızca giriş için kullanılır. Apple veya Google ile devam edersen adını ve e-posta adresini onlardan alırız (Apple'da e-postanı gizleyebilirsin). Apple veya Google şifreni hiçbir zaman görmeyiz.
 - **Arkadaşlar**: kullanıcı adın ve ismin, kimlerle takipleştiğin, kimi engellediğin ve arkadaşlarına gönderdiklerin (su hatırlatması ve şarkı).
 - **Arkadaşlarının gördükleri**: bugün içtiğin bardak sayısı, hedefin ve son 50 beğendiğin şarkı. Yalnızca kabul ettiğin kişiler görür; ikisini de Profil'den ayrı ayrı kapatabilirsin. İlaç hatırlatıcıların hiçbir zaman paylaşılmaz.
 - **Bildirim adresi**: arkadaşının hatırlatması sana ulaşsın diye cihazının bildirim kimliği.
@@ -149,7 +150,8 @@ Verilerini **reklamcılık veya profilleme için kullanmıyoruz**.
 ## 4. Üçüncü Taraf Servisler
 
 - **Google Gemini API** — anonim istekler (türler + saat) gönderilir.
-- **Firebase** — profil verisini saklar.
+- **Apple ile Giriş ve Google ile Giriş** — yalnızca giriş için bunları seçersen kullanılır.
+- **Firebase** — girişini yapar ve profil verisini saklar.
 - **Cloudflare** — arkadaş bildirimlerini ileten sunucuyu çalıştırır.
 - **Apple Bildirim Sistemi** — sabah bildirimini iletir.
 
@@ -163,7 +165,7 @@ AuraTune 13 yaş altı çocuklara yönelik değildir. Bilerek çocuklardan veri 
 
 ## 7. Haklarınız
 
-Her an profil verilerini uygulama içindeki Ayarlar ekranından düzenleyebilir veya silebilir, bildirimleri iOS Ayarları üzerinden kapatabilir, uygulamayı silerek tüm yerel veriyi kaldırabilirsin. Sunucudaki verinin silinmesi için bizimle iletişime geç.
+Her an profil verilerini uygulama içindeki Ayarlar ekranından düzenleyebilir veya silebilir, bildirimleri iOS Ayarları üzerinden kapatabilir, uygulamayı silerek tüm yerel veriyi kaldırabilirsin. Hesabını tüm verisiyle birlikte uygulamadan silebilirsin: Profil → Hesabı sil.
 
 ## 8. Güvenlik
 

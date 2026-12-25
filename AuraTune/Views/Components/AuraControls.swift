@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - Buttons
 
-private extension View {
+extension View {
     /// Room for a button's label: one line at its natural size, or two centred
     /// lines when large text or a long translation needs them.
     func auraButtonLabel(horizontal: CGFloat, minHeight: CGFloat) -> some View {

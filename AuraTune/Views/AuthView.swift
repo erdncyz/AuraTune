@@ -14,6 +14,7 @@ nonisolated private enum AuthScreenSpace {
 struct AuthView: View {
     @EnvironmentObject var languageManager: LanguageManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @StateObject private var viewModel = AuthViewModel()
     @FocusState private var focusedField: Field?
     @State private var showsPassword = false
@@ -33,6 +34,7 @@ struct AuthView: View {
 
     private var isEnglish: Bool { languageManager.currentLanguage == "en" }
     private var isRegistering: Bool { viewModel.mode == .register }
+    private var isResetting: Bool { viewModel.mode == .reset }
 
     var body: some View {
         ZStack {
@@ -83,14 +85,14 @@ struct AuthView: View {
         .ignoresSafeArea()
     }
 
-    /// Extra air around the brand on tall screens, and none on the smallest
-    /// phones or for the longer register form, where the main action has to
-    /// stay above the fold. Size plus insets is the whole screen, so the
+    /// Extra air around the brand on tall screens, and none on smaller phones,
+    /// where Apple and Google have to stay above the fold, or for the longer
+    /// register form. Size plus insets is the whole screen, so the
     /// keyboard does not move anything.
     private func heroBreathing(in proxy: GeometryProxy) -> CGFloat {
         guard !isRegistering else { return 0 }
         let screenHeight = proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom
-        return min(max(screenHeight - 667, 0), 300) * 0.3
+        return min(max(screenHeight - 844, 0), 180) * 0.5
     }
 
     // MARK: - Hero
@@ -171,7 +173,7 @@ struct AuthView: View {
 
     private var brandBlock: some View {
         VStack(spacing: 14) {
-            AuraBrandMark(size: isRegistering ? 56 : 76)
+            AuraBrandMark(size: isRegistering ? 56 : 60)
                 .scaleEffect(hasAppeared || reduceMotion ? 1 : 0.9)
                 .authDissolvesUnderStatusBar()
 
@@ -206,7 +208,13 @@ struct AuthView: View {
 
     private var panel: some View {
         VStack(alignment: .leading, spacing: 20) {
-            modeControl
+            if isResetting {
+                resetHeader
+                    .transition(formTransition)
+            } else {
+                modeControl
+                    .transition(formTransition)
+            }
             fields
 
             if let message = viewModel.errorMessage {
@@ -221,6 +229,11 @@ struct AuthView: View {
 
             submitButton
                 .padding(.top, 4)
+
+            if !isResetting {
+                socialSection
+                    .transition(formTransition)
+            }
         }
         .animation(Self.formSpring, value: viewModel.mode)
         .animation(Self.formSpring, value: viewModel.errorMessage)
@@ -266,6 +279,31 @@ struct AuthView: View {
                     .opacity(Double(min(max(passed / 24, 0), 1)))
             }
             .allowsHitTesting(false)
+    }
+
+    /// Takes the place of the mode switch while a password is being reset.
+    private var resetHeader: some View {
+        HStack(alignment: .top, spacing: 12) {
+            AuraIconButton(
+                systemName: "chevron.left",
+                label: isEnglish ? "Back to login" : "Girişe dön"
+            ) {
+                selectMode(.login)
+            }
+            .disabled(viewModel.isLoading)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(languageManager.localized("auth.reset.title"))
+                    .font(.auraTitle2)
+                    .foregroundStyle(Color.auraInk)
+                Text(languageManager.localized("auth.reset.subtitle"))
+                    .font(.subheadline)
+                    .foregroundStyle(Color.auraInkSoft)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+        }
     }
 
     private var modeControl: some View {
@@ -342,16 +380,19 @@ struct AuthView: View {
                     keyboardType: .emailAddress
                 )
 
-                passwordField(
-                    .password,
-                    title: languageManager.localized("auth.field.password"),
-                    placeholder: languageManager.localized(
-                        isRegistering ? "auth.placeholder.password" : "auth.placeholder.currentPassword"
-                    ),
-                    text: $viewModel.password,
-                    isVisible: $showsPassword,
-                    note: passwordNote
-                )
+                if !isResetting {
+                    passwordField(
+                        .password,
+                        title: languageManager.localized("auth.field.password"),
+                        placeholder: languageManager.localized(
+                            isRegistering ? "auth.placeholder.password" : "auth.placeholder.currentPassword"
+                        ),
+                        text: $viewModel.password,
+                        isVisible: $showsPassword,
+                        note: passwordNote
+                    )
+                    .transition(formTransition)
+                }
 
                 if viewModel.mode == .register {
                     passwordField(
@@ -389,7 +430,7 @@ struct AuthView: View {
                 .keyboardType(keyboardType)
                 .textInputAutocapitalization(field == .name ? .words : .never)
                 .autocorrectionDisabled(true)
-                .submitLabel(.next)
+                .submitLabel(isResetting ? .send : .next)
                 .onSubmit { advanceFocus(after: field) }
                 .accessibilityLabel(title)
         }
@@ -481,7 +522,7 @@ struct AuthView: View {
     private var forgotPasswordButton: some View {
         Button {
             focusedField = nil
-            Task { await viewModel.sendPasswordReset() }
+            selectMode(.reset)
         } label: {
             Text(LocalizedStringKey("auth.forgotPassword"))
                 .font(.subheadline.weight(.semibold))
@@ -496,6 +537,14 @@ struct AuthView: View {
 
     // MARK: - Main action
 
+    private var submitTitleKey: String {
+        switch viewModel.mode {
+        case .login: return "auth.submit.login"
+        case .register: return "auth.submit.register"
+        case .reset: return "auth.reset.send"
+        }
+    }
+
     private var submitButton: some View {
         Button {
             focusedField = nil
@@ -506,11 +555,9 @@ struct AuthView: View {
                     submitAccessory
                 }
 
-                Text(viewModel.mode == .login
-                    ? languageManager.localized("auth.submit.login")
-                    : languageManager.localized("auth.submit.register"))
+                Text(languageManager.localized(submitTitleKey))
 
-                if viewModel.mode == .login {
+                if viewModel.mode != .register {
                     submitAccessory
                 }
             }
@@ -521,14 +568,75 @@ struct AuthView: View {
         .animation(.easeOut(duration: 0.2), value: viewModel.isLoading)
     }
 
+    // MARK: - Apple and Google
+
+    /// Both create the account on first use, so they serve sign-in and registration alike.
+    private var socialSection: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                AuraDivider()
+                Text(languageManager.localized("auth.or"))
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Color.auraInkSoft)
+                    .fixedSize()
+                AuraDivider()
+            }
+            .padding(.bottom, 2)
+
+            socialButton(.apple, title: languageManager.localized("auth.social.apple"))
+            socialButton(.google, title: languageManager.localized("auth.social.google"))
+        }
+    }
+
+    private func socialButton(_ provider: SocialProvider, title: String) -> some View {
+        let isApple = provider == .apple
+        // Apple's button is black on light and white on dark; Google's is the reverse.
+        let isDark = colorScheme == .dark
+        let fill = isApple ? (isDark ? Color.white : .black) : (isDark ? Color(rgb: 0x131314) : .white)
+        let ink = isApple ? (isDark ? Color.black : .white) : (isDark ? Color(rgb: 0xE3E3E3) : Color(rgb: 0x1F1F1F))
+
+        return Button {
+            focusedField = nil
+            Task { await viewModel.signIn(with: provider) }
+        } label: {
+            HStack(spacing: 10) {
+                Group {
+                    if viewModel.busyProvider == provider {
+                        ProgressView().tint(ink)
+                    } else if isApple {
+                        Image(systemName: "applelogo").font(.title3)
+                    } else {
+                        Image("GoogleG").resizable().scaledToFit()
+                    }
+                }
+                .frame(width: 20, height: 20)
+                .accessibilityHidden(true)
+
+                Text(title)
+                    .font(.headline)
+            }
+            .foregroundStyle(ink)
+            .auraButtonLabel(horizontal: 22, minHeight: AuraLayout.controlHeight)
+            .background(fill, in: Capsule())
+            .overlay {
+                if !isApple {
+                    Capsule().strokeBorder(isDark ? Color(rgb: 0x8E918F) : Color(rgb: 0x747775), lineWidth: 1)
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(AuraPressStyle(scale: 0.975))
+        .disabled(viewModel.isLoading)
+    }
+
     /// The button is disabled while it is busy, so the spinner wears the
     /// disabled label colour rather than white.
     @ViewBuilder private var submitAccessory: some View {
-        if viewModel.isLoading {
+        if viewModel.isLoading && viewModel.busyProvider == nil {
             ProgressView()
                 .tint(Color.auraInkSoft)
         } else {
-            Image(systemName: viewModel.mode == .login ? "arrow.right" : "person.crop.circle.badge.plus")
+            Image(systemName: viewModel.mode == .register ? "person.crop.circle.badge.plus" : "arrow.right")
         }
     }
 
@@ -545,11 +653,11 @@ struct AuthView: View {
         switch field {
         case .name:
             focusedField = .email
-        case .email:
+        case .email where !isResetting:
             focusedField = .password
         case .password where viewModel.mode == .register:
             focusedField = .confirmation
-        case .password, .confirmation:
+        case .email, .password, .confirmation:
             focusedField = nil
             if viewModel.canSubmit {
                 Task { await viewModel.submit() }

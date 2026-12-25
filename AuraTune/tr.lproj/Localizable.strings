@@ -102,7 +102,7 @@
 "auth.error.appleNonceMissing" = "Apple nonce bulunamadı. Tekrar dene.";
 "auth.error.appleTokenMissing" = "Apple token alınamadı.";
 "auth.error.resetEmailRequired" = "Şifre sıfırlama için e-posta gerekli.";
-"auth.info.resetSent" = "Şifre sıfırlama bağlantısı gönderildi.";
+"auth.info.resetSent" = "Bu adresle bir hesap varsa sıfırlama bağlantısı yolda. Spam klasörüne de bak.";
 "auth.error.unexpected" = "Beklenmeyen bir hata oluştu.";
 "auth.error.invalidEmail" = "E-posta adresi geçersiz.";
 "auth.error.wrongPassword" = "Şifre hatalı.";
@@ -115,6 +115,13 @@
 "auth.error.network" = "İnternet bağlantısı yok.";
 "auth.error.reauthRequired" = "Bu işlem için tekrar giriş yapman gerekiyor.";
 "auth.error.simulatorKeychain" = "Simülatör bu Firebase girişinde güvenli Keychain'e erişemiyor. Simülatörü sıfırlayıp tekrar deneyin veya gerçek cihazda test edin.";
+"auth.reset.title" = "Şifreni sıfırla";
+"auth.reset.subtitle" = "E-postanı yaz, yeni şifre belirlemen için sana bir bağlantı gönderelim.";
+"auth.reset.send" = "Bağlantı gönder";
+"auth.social.apple" = "Apple ile Devam Et";
+"auth.error.socialFailed" = "Giriş tamamlanamadı. Lütfen tekrar dene.";
+"auth.error.otherProvider" = "Bu e-posta zaten kayıtlı. Daha önce kullandığın yöntemle giriş yap.";
+"auth.error.accountMismatch" = "Bu farklı bir hesap. Giriş yaptığın hesabı seç.";
 
 "medicine.rewards.title" = "Bugünkü ilaç takibi";
 "medicine.rewards.action.took" = "Aldım";

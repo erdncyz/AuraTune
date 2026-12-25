@@ -99,16 +99,16 @@ struct SettingsView: View {
                 if tab == .profile { refresh() }
             }
             .alert(isEnglish ? "Delete account?" : "Hesap silinsin mi?", isPresented: $showDeleteConfirmation) {
-                SecureField(isEnglish ? "Password" : "Şifre", text: $deletePassword)
-                    .textContentType(.password)
+                if firebaseManager.socialProvider == nil {
+                    SecureField(isEnglish ? "Password" : "Şifre", text: $deletePassword)
+                        .textContentType(.password)
+                }
                 Button(isEnglish ? "Cancel" : "Vazgeç", role: .cancel) {}
                 Button(isEnglish ? "Delete" : "Sil", role: .destructive) {
                     deleteAccount()
                 }
             } message: {
-                Text(isEnglish
-                    ? "Your profile, reminders and account will be permanently deleted. Enter your password to confirm."
-                    : "Profilin, hatırlatıcıların ve hesabın kalıcı olarak silinecek. Onaylamak için şifreni yaz.")
+                Text(deleteMessage)
             }
     }
 
@@ -804,6 +804,12 @@ struct SettingsView: View {
                 subtitle: accountEmail
             )
 
+            // Above the buttons: below them it would open behind the tab bar.
+            if let accountError {
+                AuraBanner(kind: .error, message: message(for: accountError))
+                    .transition(.opacity)
+            }
+
             VStack(spacing: 0) {
                 Button(action: signOut) {
                     SettingsActionRow(
@@ -835,11 +841,6 @@ struct SettingsView: View {
                 .disabled(isDeletingAccount)
             }
             .auraCard(padding: Self.rowCardPadding)
-
-            if let accountError {
-                AuraBanner(kind: .error, message: message(for: accountError))
-                    .transition(.opacity)
-            }
         }
     }
 
@@ -957,12 +958,28 @@ struct SettingsView: View {
         }
     }
 
+    private var deleteMessage: String {
+        let warning = isEnglish
+            ? "Your profile, reminders, friends and account will be permanently deleted."
+            : "Profilin, hatırlatıcıların, arkadaşların ve hesabın kalıcı olarak silinecek."
+        let step: String
+        switch firebaseManager.socialProvider {
+        case .apple:
+            step = isEnglish ? "You will confirm with Apple." : "Apple ile onaylaman istenecek."
+        case .google:
+            step = isEnglish ? "You will confirm with Google." : "Google ile onaylaman istenecek."
+        case nil:
+            step = isEnglish ? "Enter your password to confirm." : "Onaylamak için şifreni yaz."
+        }
+        return warning + " " + step
+    }
+
     private func deleteAccount() {
         let password = deletePassword
         deletePassword = ""
         accountError = nil
 
-        guard !password.isEmpty else {
+        guard !password.isEmpty || firebaseManager.socialProvider != nil else {
             showAccountError(.missingPassword)
             return
         }
@@ -972,6 +989,8 @@ struct SettingsView: View {
             defer { isDeletingAccount = false }
             do {
                 try await firebaseManager.deleteCurrentAccount(password: password)
+            } catch SocialSignInError.cancelled {
+                // Closing Apple's or Google's sheet keeps the account.
             } catch {
                 // The e-mail is known here, so only the password can be wrong.
                 let key = AuthViewModel.messageKey(for: error)

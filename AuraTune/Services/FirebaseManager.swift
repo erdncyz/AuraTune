@@ -3,6 +3,7 @@ import SwiftUI
 import Combine
 import FirebaseAuth
 import FirebaseFirestore
+import GoogleSignIn
 
 extension Notification.Name {
     static let firebaseAuthUserDidChange = Notification.Name("firebaseAuthUserDidChange")
@@ -111,6 +112,22 @@ class FirebaseManager: ObservableObject {
         await fetchProfile()
     }
 
+    /// Signs in with Apple or Google, creating the account the first time.
+    func signIn(with provider: SocialProvider) async throws {
+        let social = try await SocialSignIn.credential(from: provider)
+        // Set first: setup opens as soon as the account exists.
+        registeredName = social.name
+        let result = try await Auth.auth().signIn(with: social.credential)
+        currentUser = result.user
+        await fetchProfile()
+    }
+
+    /// How the signed-in account proves itself again. Nil means with its password.
+    var socialProvider: SocialProvider? {
+        let linked = Set((currentUser?.providerData ?? []).map(\.providerID))
+        return [SocialProvider.apple, .google].first { linked.contains($0.rawValue) }
+    }
+
     func signOut() throws {
         do {
             NotificationManager.shared.cancelDailyMusicNotification(
@@ -118,6 +135,7 @@ class FirebaseManager: ObservableObject {
             )
             let leaving = Auth.auth().currentUser
             try Auth.auth().signOut()
+            GIDSignIn.sharedInstance.signOut()
             if let leaving { PushService.shared.signOut(leaving) }
             DispatchQueue.main.async {
                 self.currentUser = nil
@@ -135,6 +153,8 @@ class FirebaseManager: ObservableObject {
     }
 
     func sendPasswordReset(email: String) async throws {
+        // The e-mail and its page follow the app's language, not the phone's.
+        Auth.auth().languageCode = LanguageManager.shared.currentLanguage
         try await Auth.auth().sendPasswordReset(withEmail: email)
     }
 
@@ -161,7 +181,8 @@ class FirebaseManager: ObservableObject {
             return displayName
         }
 
-        if let email = currentUser?.email,
+        // Apple's relay addresses are random letters, not a name.
+        if let email = currentUser?.email, !email.hasSuffix("@privaterelay.appleid.com"),
            let localPart = email.split(separator: "@").first {
             let cleaned = localPart.replacingOccurrences(of: ".", with: " ")
                 .replacingOccurrences(of: "_", with: " ")
@@ -174,22 +195,43 @@ class FirebaseManager: ObservableObject {
         return nil
     }
 
-    /// Firebase only deletes an account within minutes of a sign-in, so the password
-    /// is checked first. A refusal then comes before anything is gone.
-    func deleteCurrentAccount(password: String) async throws {
-        guard let user = Auth.auth().currentUser, let email = user.email else {
+    /// Firebase only deletes an account within minutes of a sign-in, so the account is
+    /// confirmed first: with Apple or Google when it uses one of them, otherwise with its
+    /// password. A refusal then comes before anything is gone.
+    func deleteCurrentAccount(password: String?) async throws {
+        guard let user = Auth.auth().currentUser else {
+            throw FirebaseManagerError.unauthenticated
+        }
+        let provider = socialProvider
+        var appleCode: String?
+        let credential: AuthCredential
+        if let provider {
+            let social = try await SocialSignIn.credential(from: provider, emailHint: user.email)
+            credential = social.credential
+            appleCode = social.appleAuthorizationCode
+        } else if let email = user.email, let password {
+            credential = EmailAuthProvider.credential(withEmail: email, password: password)
+        } else {
             throw FirebaseManagerError.unauthenticated
         }
         let userId = user.uid
         let profile = userProfile
         let document = db.collection("profiles").document(userId)
 
-        let credential = EmailAuthProvider.credential(withEmail: email, password: password)
         try await user.reauthenticate(with: credential)
         do {
             try await SocialManager.shared.deleteEverything(of: user)
             try await RemindersManager.shared.deleteCloudState(for: userId)
             try await document.delete()
+            if let appleCode {
+                // Ends the app's access in the person's Apple Account. The account is
+                // deleted either way, so a failure here must not stop it.
+                do {
+                    try await Auth.auth().revokeToken(withAuthorizationCode: appleCode)
+                } catch {
+                    print("Apple token could not be revoked: \(error)")
+                }
+            }
             do {
                 try await user.delete()
             } catch {
@@ -204,6 +246,7 @@ class FirebaseManager: ObservableObject {
             throw error
         }
 
+        if provider == .google { try? await GIDSignIn.sharedInstance.disconnect() }
         NotificationManager.shared.cancelDailyMusicNotification(forUserID: userId)
         RemindersManager.shared.removeLocalData(of: userId)
         // Likes, history and the day's songs: what is kept per account ends with its id.

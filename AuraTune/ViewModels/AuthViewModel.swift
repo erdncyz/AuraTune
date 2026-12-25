@@ -6,6 +6,8 @@ final class AuthViewModel: ObservableObject {
     enum Mode {
         case login
         case register
+        /// "Forgot password": only the e-mail, for a reset link.
+        case reset
     }
 
     @Published var mode: Mode = .login
@@ -15,17 +17,23 @@ final class AuthViewModel: ObservableObject {
     @Published var confirmPassword: String = ""
     @Published var isLoading: Bool = false
     @Published private var errorKey: String?
+    /// The provider whose sign-in is running, for its button's spinner.
+    @Published private(set) var busyProvider: SocialProvider?
     @Published private var infoKey: String?
 
     /// Worded when they are shown, so they follow the app language.
     var errorMessage: String? { errorKey.map(localized) }
     var infoMessage: String? { infoKey.map(localized) }
 
+    var hasEmail: Bool { !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     var canSubmit: Bool {
         let hasCredentials = !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !password.isEmpty
 
         switch mode {
+        case .reset:
+            return hasEmail
         case .login:
             return hasCredentials
         case .register:
@@ -42,6 +50,10 @@ final class AuthViewModel: ObservableObject {
     }
 
     func submit() async {
+        if mode == .reset {
+            await sendPasswordReset()
+            return
+        }
         clearMessages()
 
         guard canSubmit else {
@@ -54,6 +66,8 @@ final class AuthViewModel: ObservableObject {
 
         do {
             switch mode {
+            case .reset:
+                break
             case .login:
                 try await FirebaseManager.shared.login(email: email.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
             case .register:
@@ -69,7 +83,27 @@ final class AuthViewModel: ObservableObject {
         }
     }
 
-    func sendPasswordReset() async {
+    func signIn(with provider: SocialProvider) async {
+        guard !isLoading else { return }
+        clearMessages()
+        isLoading = true
+        busyProvider = provider
+        defer {
+            isLoading = false
+            busyProvider = nil
+        }
+
+        do {
+            try await FirebaseManager.shared.signIn(with: provider)
+            clearSecrets()
+        } catch SocialSignInError.cancelled {
+            // Closing the sheet is an answer, not an error.
+        } catch {
+            errorKey = Self.messageKey(for: error)
+        }
+    }
+
+    private func sendPasswordReset() async {
         clearMessages()
 
         let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -106,6 +140,8 @@ final class AuthViewModel: ObservableObject {
         case nil: break
         }
 
+        if error is SocialSignInError { return "auth.error.socialFailed" }
+
         let authError = error as NSError
         if isSimulatorKeychainError(authError) {
             return "auth.error.simulatorKeychain"
@@ -125,6 +161,10 @@ final class AuthViewModel: ObservableObject {
             return "auth.error.wrongPassword"
         case 17011:
             return "auth.error.userNotFound"
+        case 17012:
+            return "auth.error.otherProvider"
+        case 17024:
+            return "auth.error.accountMismatch"
         case 17007:
             return "auth.error.emailInUse"
         case 17026:
