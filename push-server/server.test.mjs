@@ -24,7 +24,13 @@ globalThis.fetch = async (url, init) => {
   const { host } = new URL(url);
   if (host === 'www.googleapis.com') return Response.json({ keys: [jwk] });
   if (host === 'oauth2.googleapis.com') return Response.json({ access_token: 'x', expires_in: 3600 });
-  if (host === 'fcm.googleapis.com') { pushes.push(JSON.parse(init.body).message); return new Response('{}', { status: pushStatus }); }
+  if (host === 'fcm.googleapis.com') {
+    const { message } = JSON.parse(init.body);
+    // The real service refuses these names.
+    if (Object.keys(message.data || {}).some((key) => /^(from|message_type|google.*|gcm.*)$/.test(key))) return new Response('{}', { status: 400 });
+    pushes.push(message);
+    return new Response('{}', { status: pushStatus });
+  }
   if (url.toString().startsWith(FS)) return real(url, init);
   throw new Error(`unexpected request to ${host}`);
 };
@@ -92,7 +98,8 @@ const slot = Math.floor(Date.now() / 900000), song = `bob_ann_song_${slot}`, wat
 await write('bob', `nudges/${song}`, { from: 'bob', to: 'ann', kind: 'song', title: 'Clocks', artist: 'Coldplay' }, 'createdAt');
 check('recipient announces', '403 not-allowed', await call(ann, '/notify', { type: 'nudge', id: song }));
 check('song', '200 ok', await call(bob, '/notify', { type: 'nudge', id: song }));
-check('song text in Turkish', ['🎵 BOB sana bir şarkı gönderdi', 'Clocks · Coldplay', 'Clocks'], [pushes[2]?.notification.title, pushes[2]?.notification.body, pushes[2]?.data.songTitle]);
+check('song text in Turkish', ['🎵 BOB sana bir şarkı gönderdi', 'Clocks · Coldplay', 'Clocks'], [pushes[2]?.notification.title, pushes[2]?.notification.body, pushes[2]?.apns.payload.songTitle]);
+check('the app learns who sent it', ['song', 'bob'], [pushes[2]?.apns.payload.social, pushes[2]?.apns.payload.from]);
 check('unknown event', '403 not-allowed', await call(ann, '/notify', { type: 'nudge', id: 'nothing' }));
 check('path tricks', '400 bad-request', await call(ann, '/notify', { type: 'nudge', id: '../social/bob' }));
 

@@ -25,7 +25,7 @@ struct MainTabView: View {
             AuraTabItem(tab: .home, title: isEnglish ? "Home" : "Ana sayfa", icon: "house", selectedIcon: "house.fill"),
             AuraTabItem(tab: .discover, title: isEnglish ? "Discover" : "Keşfet", icon: "sparkles", selectedIcon: "sparkles"),
             AuraTabItem(tab: .reminders, title: isEnglish ? "Reminders" : "Hatırlatıcı", icon: "bell", selectedIcon: "bell.fill"),
-            AuraTabItem(tab: .friends, title: isEnglish ? "Friends" : "Arkadaşlar", icon: "person.2", selectedIcon: "person.2.fill", badge: social.badgeCount),
+            AuraTabItem(tab: .friends, title: isEnglish ? "Friends" : "Arkadaşlar", icon: "person.2", selectedIcon: "person.2.fill", badge: social.incoming.count),
             AuraTabItem(tab: .library, title: isEnglish ? "Library" : "Kütüphane", icon: "heart", selectedIcon: "heart.fill"),
             AuraTabItem(tab: .profile, title: isEnglish ? "Profile" : "Profil", icon: "person", selectedIcon: "person.fill")
         ]
@@ -122,6 +122,7 @@ struct MainTabView: View {
         .sheet(item: $router.presentedSong) { song in
             SongDetailSheet(song: song)
         }
+        .sheet(isPresented: $router.showsNotifications) { NotificationsView() }
         .environmentObject(router)
         .onAppear {
             checkNotificationPermission()
@@ -135,14 +136,13 @@ struct MainTabView: View {
         }
         .onChange(of: social.openRequests, initial: true) { _, count in
             guard count > 0 else { return }
-            router.closeSongSheets()
-            router.selectedTab = .friends
+            router.openNotifications()
         }
         .onChange(of: notificationManager.foregroundPrompt?.id) { _, _ in
             // The prompt a tapped notification brings up belongs to this view,
-            // so a song sheet left open would cover it.
+            // so a sheet left open would cover it.
             if notificationManager.foregroundPrompt?.origin == .notificationTap {
-                router.closeSongSheets()
+                router.closeSheets()
             }
         }
         .onChange(of: scenePhase) { _, phase in

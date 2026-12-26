@@ -3,7 +3,7 @@ import SwiftUI
 struct FriendsView: View {
     @EnvironmentObject private var languageManager: LanguageManager
     @ObservedObject private var social = SocialManager.shared
-    @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var router: AppRouter
     @State private var search = ""
     @State private var found: SocialPerson?
     @State private var isSearching = false
@@ -13,7 +13,6 @@ struct FriendsView: View {
     @FocusState private var isSearchFocused: Bool
 
     private var isEnglish: Bool { languageManager.currentLanguage == "en" }
-    private var inbox: [SocialNudge] { social.nudges.filter { social.isFriend($0.from) } }
 
     var body: some View {
         AuraScreen(
@@ -23,6 +22,8 @@ struct FriendsView: View {
             palette: .orchid,
             spacing: 24
         ) {
+            NotificationBell()
+        } content: {
             if social.cardState == .unknown {
                 AuraBanner(
                     kind: .warning,
@@ -32,16 +33,14 @@ struct FriendsView: View {
                 )
             }
             searchCard
-            if !social.incoming.isEmpty { requestSection }
+            FollowRequestSection(notice: $notice)
             friendSection
-            if !inbox.isEmpty { inboxSection }
             if !social.outgoing.isEmpty { waitingSection }
         }
         .refreshable { await social.refresh() }
         .socialNotice($notice)
         .sheet(item: $openFriend) { FriendDetailView(person: $0) }
-        .onAppear { social.markSeen() }
-        .onChange(of: social.nudges) { _, _ in if scenePhase == .active { social.markSeen() } }
+        .onChange(of: router.sheetCloseRequests) { _, _ in openFriend = nil }
         .onDisappear { isSearchFocused = false }
     }
 
@@ -118,33 +117,6 @@ struct FriendsView: View {
 
     // MARK: - Lists
 
-    private var requestSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            AuraSectionHeader(title: isEnglish ? "Follow requests" : "Takip istekleri")
-            rows(social.incoming) { person in
-                PersonRow(person: person) {
-                    HStack(spacing: 4) {
-                        Button(isEnglish ? "Accept" : "Kabul et") {
-                            perform(person.id, done: isEnglish ? "You follow each other" : "Artık takipleşiyorsunuz") {
-                                try await social.accept(person)
-                            }
-                        }
-                        .buttonStyle(SocialPillStyle())
-                        AuraIconButton(systemName: "xmark", label: isEnglish ? "Decline" : "Reddet", style: .plain) {
-                            perform(person.id) { try await social.remove(person) }
-                        }
-                    }
-                    .disabled(busy.contains(person.id))
-                }
-                .contextMenu {
-                    Button(isEnglish ? "Block" : "Engelle", systemImage: "hand.raised", role: .destructive) {
-                        perform(person.id, done: isEnglish ? "Blocked" : "Engellendi") { try await social.block(person) }
-                    }
-                }
-            }
-        }
-    }
-
     @ViewBuilder private var friendSection: some View {
         if !social.friends.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
@@ -184,35 +156,6 @@ struct FriendsView: View {
         }
     }
 
-    private var inboxSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            AuraSectionHeader(title: isEnglish ? "Sent to you" : "Sana gelenler")
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(inbox.prefix(20)) { nudge in
-                    let name = social.person(nudge.from)?.name ?? ""
-                    let date = nudge.date.formatted(.relative(presentation: .named).locale(Locale(identifier: languageManager.currentLanguage)))
-                    if let song = nudge.song {
-                        SongRow(song: song, caption: "\(name) · \(date)") { EmptyView() }
-                    } else {
-                        HStack(spacing: 12) {
-                            AuraIconTile(systemName: "drop.fill", tint: .auraWater, size: 44)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(isEnglish ? "\(name) reminded you to drink water" : "\(name) su içmeni hatırlattı")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Color.auraInk)
-                                Text(date).font(.caption).foregroundStyle(Color.auraInkSoft)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.vertical, 6)
-                        .accessibilityElement(children: .combine)
-                    }
-                }
-            }
-            .auraCard(padding: 14)
-        }
-    }
-
     private var waitingSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             AuraSectionHeader(title: isEnglish ? "Waiting for an answer" : "Yanıt bekleyenler")
@@ -249,6 +192,63 @@ struct FriendsView: View {
 }
 
 // MARK: - Pieces
+
+/// Who asked to follow this account, with the answers. Nothing while nobody has.
+struct FollowRequestSection: View {
+    @Binding var notice: SocialNotice?
+    @EnvironmentObject private var languageManager: LanguageManager
+    @ObservedObject private var social = SocialManager.shared
+    @State private var busy: Set<String> = []
+
+    private var isEnglish: Bool { languageManager.currentLanguage == "en" }
+
+    var body: some View {
+        if !social.incoming.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                AuraSectionHeader(title: isEnglish ? "Follow requests" : "Takip istekleri")
+                VStack(spacing: 12) { ForEach(social.incoming) { row($0) } }
+                    .auraCard(padding: 14)
+            }
+        }
+    }
+
+    private func row(_ person: SocialPerson) -> some View {
+        PersonRow(person: person) {
+            HStack(spacing: 4) {
+                Button(isEnglish ? "Accept" : "Kabul et") {
+                    perform(person.id, done: isEnglish ? "You follow each other" : "Artık takipleşiyorsunuz") {
+                        try await social.accept(person)
+                    }
+                }
+                .buttonStyle(SocialPillStyle())
+                AuraIconButton(systemName: "xmark", label: isEnglish ? "Decline" : "Reddet", style: .plain) {
+                    perform(person.id) { try await social.remove(person) }
+                }
+            }
+            .disabled(busy.contains(person.id))
+        }
+        .contextMenu {
+            Button(isEnglish ? "Block" : "Engelle", systemImage: "hand.raised", role: .destructive) {
+                perform(person.id, done: isEnglish ? "Blocked" : "Engellendi") { try await social.block(person) }
+            }
+        }
+    }
+
+    private func perform(_ id: String, done: String? = nil, _ action: @escaping () async throws -> Void) {
+        guard busy.insert(id).inserted else { return }
+        Task {
+            defer { busy.remove(id) }
+            do {
+                try await action()
+                AuraHaptics.success()
+                if let done { notice = SocialNotice(text: done, isError: false) }
+            } catch {
+                AuraHaptics.warning()
+                notice = SocialNotice(error: error, isEnglish: isEnglish)
+            }
+        }
+    }
+}
 
 struct SocialNotice: Equatable {
     let text: String

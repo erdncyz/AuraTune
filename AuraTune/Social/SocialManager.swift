@@ -29,7 +29,7 @@ final class SocialManager: ObservableObject {
     @Published private(set) var showsWater = true
     @Published private(set) var showsLikes = true
     @Published private(set) var hasLoadedFriends = false
-    /// Counts taps on friend notifications, which open the Friends tab.
+    /// Counts taps on friend notifications, which open the notification list.
     @Published private(set) var openRequests = 0
     /// Today's pick as Home shows it.
     @Published var homeSong: SongSuggestion?
@@ -39,16 +39,31 @@ final class SocialManager: ObservableObject {
     private var listeners: [ListenerRegistration] = []
     private var sharedListeners: [String: ListenerRegistration] = [:]
     private var people: [String: SocialPerson] = [:]
-    private var friendshipDocs: [(other: String, status: String, isMine: Bool)] = []
+    private var friendshipDocs: [SocialFriendship] = []
     private var subscriptions: Set<AnyCancellable> = []
     private var publishTask: Task<Void, Never>?
     private var hasLoadedPreferences = false
     private var lastPublished: NSDictionary?
 
     private var isEnglish: Bool { LanguageManager.shared.currentLanguage == "en" }
-    /// Messages that need attention: requests and what arrived since the tab was last open.
-    var badgeCount: Int { incoming.count + nudges.filter { $0.date > lastSeen && isFriend($0.from) }.count }
-    @Published private var lastSeen = Date.distantPast
+    /// Requests, which wait for an answer, and what arrived since the notifications were last open.
+    var unreadCount: Int { incoming.count + events.filter { $0.date > lastSeen }.count }
+    /// Up to when the notifications have been looked at.
+    @Published private(set) var lastSeen = Date.distantPast
+    /// What friends sent and which requests they accepted, newest first.
+    var events: [SocialEvent] {
+        let sent = nudges.compactMap { nudge in
+            friends.first { $0.id == nudge.from }.map { SocialEvent(nudge: nudge, person: $0) }
+        }
+        let limit = Date().addingTimeInterval(-Self.keptFor)
+        let accepted = friendshipDocs.compactMap { friendship -> SocialEvent? in
+            guard friendship.isMine, let date = friendship.acceptedAt, date > limit,
+                  let person = friends.first(where: { $0.id == friendship.other }) else { return nil }
+            return SocialEvent(id: "accept_\(person.id)", person: person, kind: .accepted, date: date)
+        }
+        return (sent + accepted).sorted { $0.date > $1.date }
+    }
+    private static let keptFor: TimeInterval = 7 * 86_400
 
     private init() {}
 
@@ -240,7 +255,10 @@ final class SocialManager: ObservableObject {
                         let data = document.data()
                         guard let other = (data["members"] as? [String])?.first(where: { $0 != uid }),
                               let status = data["status"] as? String else { return nil }
-                        return (other, status, data["requestedBy"] as? String == uid)
+                        return SocialFriendship(
+                            other: other, status: status, isMine: data["requestedBy"] as? String == uid,
+                            acceptedAt: (data["acceptedAt"] as? Timestamp)?.dateValue()
+                        )
                     }
                     self.followFriends()
                     Task { await self.refreshPeople() }
@@ -249,7 +267,7 @@ final class SocialManager: ObservableObject {
                 .addSnapshotListener { [weak self] snapshot, _ in
                     guard let self, let snapshot, uid == self.uid else { return }
                     let all = snapshot.documents.compactMap { SocialNudge(id: $0.documentID, data: $0.data()) }
-                    let limit = Date().addingTimeInterval(-7 * 86_400)
+                    let limit = Date().addingTimeInterval(-Self.keptFor)
                     self.nudges = all.filter { $0.date > limit }.sorted { $0.date > $1.date }
                     for old in all where old.date <= limit {
                         self.db.collection("nudges").document(old.id).delete()
@@ -311,7 +329,7 @@ final class SocialManager: ObservableObject {
             }
         }
         guard opened == uid else { return }
-        func list(_ isIncluded: ((other: String, status: String, isMine: Bool)) -> Bool) -> [SocialPerson] {
+        func list(_ isIncluded: (SocialFriendship) -> Bool) -> [SocialPerson] {
             friendshipDocs.filter(isIncluded).compactMap { people[$0.other] }
                 .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         }
@@ -339,8 +357,9 @@ final class SocialManager: ObservableObject {
     func person(_ id: String) -> SocialPerson? { people[id] ?? friends.first { $0.id == id } }
 
     func markSeen() {
-        guard let uid, let latest = nudges.first?.date, latest > lastSeen else { return }
+        guard let latest = events.first?.date, latest > lastSeen else { return }
         lastSeen = latest
+        guard let uid else { return }
         UserDefaults.standard.set(latest, forKey: "socialSeen.\(uid)")
     }
 
@@ -647,6 +666,9 @@ final class SocialManager: ObservableObject {
             SocialNudge(id: "1", from: "ada_k", kind: .song, song: song("Clocks", "Coldplay"), date: Date().addingTimeInterval(-900)),
             SocialNudge(id: "2", from: "mert", kind: .water, date: Date().addingTimeInterval(-7200))
         ]
+        friendshipDocs = [SocialFriendship(
+            other: "zeynep_s", status: "accepted", isMine: true, acceptedAt: Date().addingTimeInterval(-90_000)
+        )]
         blocks = [SocialBlock(id: "x", name: "Spam Hesap")]
         hasLoadedFriends = true
     }

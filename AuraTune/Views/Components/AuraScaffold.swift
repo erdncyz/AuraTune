@@ -38,19 +38,39 @@ final class AppRouter: ObservableObject {
     @Published private(set) var waterRequests = 0
     /// The song whose detail sheet is open.
     @Published var presentedSong: SongSuggestion?
-    /// Counts requests to clear the screen; a tab that presents a song sheet of
+    @Published var showsNotifications = false
+    /// Counts requests to clear the screen; a tab that presents a sheet of
     /// its own closes it when this changes.
     @Published private(set) var sheetCloseRequests = 0
 
     func show(_ song: SongSuggestion) {
         AuraHaptics.tap()
+        showsNotifications = false
         presentedSong = song
     }
 
-    /// Puts song sheets away, for something that must not appear beneath one.
-    func closeSongSheets() {
+    /// Puts sheets away, for something that must not appear beneath one.
+    func closeSheets() {
         presentedSong = nil
+        showsNotifications = false
         sheetCloseRequests += 1
+    }
+
+    func openNotifications() {
+        guard !showsNotifications else { return }
+        closeSheets()
+        Task { @MainActor in
+            // A sheet asked for while another is still leaving may not come up,
+            // or not close again.
+            for _ in 0..<40 where Self.hasSheet { try? await Task.sleep(for: .milliseconds(50)) }
+            showsNotifications = true
+        }
+    }
+
+    private static var hasSheet: Bool {
+        UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }
+            .contains { $0.presentedViewController != nil }
     }
 
     func openDiscover(moodKey: String? = nil) {
@@ -59,7 +79,7 @@ final class AppRouter: ObservableObject {
     }
 
     func openWater() {
-        closeSongSheets()
+        closeSheets()
         waterRequests += 1
         selectedTab = .reminders
     }

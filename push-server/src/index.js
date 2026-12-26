@@ -110,8 +110,9 @@ export async function readEvent(env, token, uid, type, id) {
 
 async function push(env, device, event, from, name) {
   const { title, body, category } = wording(event, name, device.lang);
-  const data = { social: event.kind, from };
-  if (event.kind === 'song') Object.assign(data, { songTitle: event.title, songArtist: event.artist });
+  // Not in `data`: Firebase refuses the whole message for a key named "from".
+  const custom = { social: event.kind, from };
+  if (event.kind === 'song') Object.assign(custom, { songTitle: event.title, songArtist: event.artist });
   const response = await fetch(`https://fcm.googleapis.com/v1/projects/${env.PROJECT_ID}/messages:send`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${await accessToken(env)}`, 'Content-Type': 'application/json' },
@@ -119,10 +120,9 @@ async function push(env, device, event, from, name) {
       message: {
         token: device.token,
         notification: { title, body },
-        data,
         apns: {
           headers: { 'apns-priority': '10' },
-          payload: { aps: { category, sound: 'default', 'thread-id': `friend-${from}` } },
+          payload: { ...custom, aps: { category, sound: 'default', 'thread-id': `friend-${from}` } },
         },
       },
     }),

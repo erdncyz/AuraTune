@@ -62,7 +62,13 @@ struct HomeView: View {
             compactTitle: isEnglish ? "Today" : "Bugün",
             palette: .timeOfDay()
         ) {
-            profileButton
+            // One above the other leaves very large text the width it needs.
+            let buttons = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+            buttons {
+                NotificationBell()
+                profileButton
+            }
         } content: {
             todaySection
 

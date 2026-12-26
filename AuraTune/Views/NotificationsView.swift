@@ -1,153 +1,142 @@
 import SwiftUI
 
+/// Everything friends sent: follow requests, water reminders, songs and accepted requests.
 struct NotificationsView: View {
-    @EnvironmentObject var languageManager: LanguageManager
-
-    private let notifications: [AppNotification] = [
-        AppNotification(
-            icon: "sparkles", iconColor: .auraSky,
-            title: "Günün Önerisi Hazır!", titleEn: "Daily Suggestion Ready!",
-            body: "Sabah enerjin için \"Blinding Lights\" - The Weeknd seçildi.",
-            bodyEn: "\"Blinding Lights\" - The Weeknd selected for your morning energy.",
-            timeAgo: "Bugün, 07:00", timeAgoEn: "Today, 07:00", isNew: true
-        ),
-        AppNotification(
-            icon: "alarm.fill", iconColor: .auraAccent,
-            title: "Alarm Kuruldu", titleEn: "Alarm Set",
-            body: "Yarın sabah 07:00 için alarmın hazır.",
-            bodyEn: "Your alarm is set for tomorrow at 07:00.",
-            timeAgo: "Dün, 22:15", timeAgoEn: "Yesterday, 22:15", isNew: true
-        ),
-        AppNotification(
-            icon: "music.note", iconColor: .auraPositive,
-            title: "Yeni Tür Denemesi", titleEn: "New Genre Discovery",
-            body: "Lo-Fi türünde yeni parçalar seni bekliyor!",
-            bodyEn: "New Lo-Fi tracks are waiting for you!",
-            timeAgo: "2 gün önce", timeAgoEn: "2 days ago", isNew: false
-        ),
-        AppNotification(
-            icon: "chart.bar.fill", iconColor: .auraSun,
-            title: "Haftalık Özet", titleEn: "Weekly Summary",
-            body: "Bu hafta 5 farklı şarkı dinledin.",
-            bodyEn: "You listened to 5 different songs this week.",
-            timeAgo: "3 gün önce", timeAgoEn: "3 days ago", isNew: false
-        ),
-        AppNotification(
-            icon: "heart.fill", iconColor: .auraNegative,
-            title: "Favori Tür: Pop", titleEn: "Favorite Genre: Pop",
-            body: "Pop türü bu ay en çok önerilen türün oldu.",
-            bodyEn: "Pop was your most recommended genre this month.",
-            timeAgo: "1 hafta önce", timeAgoEn: "1 week ago", isNew: false
-        )
-    ]
+    @EnvironmentObject private var languageManager: LanguageManager
+    @ObservedObject private var social = SocialManager.shared
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    /// Songs open over this sheet, not beneath it.
+    @StateObject private var router = AppRouter()
+    @State private var openFriend: SocialPerson?
+    @State private var notice: SocialNotice?
+    /// What is newer than this was unread when the list was opened.
+    @State private var seenBefore = SocialManager.shared.lastSeen
 
     private var isEnglish: Bool { languageManager.currentLanguage == "en" }
-    private var newNotifications: [AppNotification] { notifications.filter(\.isNew) }
-    private var earlierNotifications: [AppNotification] { notifications.filter { !$0.isNew } }
 
     var body: some View {
-        AuraScreen(
-            eyebrow: isEnglish ? "Your updates" : "Güncellemelerin",
+        let events = social.events
+        let new = events.filter { $0.date > seenBefore }
+        let earlier = events.filter { $0.date <= seenBefore }
+
+        AuraSheet(
             title: isEnglish ? "Notifications" : "Bildirimler",
-            subtitle: isEnglish
-                ? "\(newNotifications.count) unread"
-                : "\(newNotifications.count) okunmamış bildirim",
-            palette: .golden
+            closeLabel: isEnglish ? "Close" : "Kapat",
+            onClose: { dismiss() }
         ) {
-            if !newNotifications.isEmpty {
-                notificationSection(
-                    title: isEnglish ? "New" : "Yeni",
-                    items: newNotifications
-                )
-            }
-
-            if !earlierNotifications.isEmpty {
-                notificationSection(
-                    title: isEnglish ? "Earlier" : "Daha önce",
-                    items: earlierNotifications
+            FollowRequestSection(notice: $notice)
+            if !new.isEmpty { section(isEnglish ? "New" : "Yeni", new) }
+            if !earlier.isEmpty { section(isEnglish ? "Earlier" : "Daha önce", earlier) }
+            if events.isEmpty && social.incoming.isEmpty {
+                AuraEmptyStateView(
+                    systemImage: "bell.fill",
+                    title: isEnglish ? "Nothing new" : "Yeni bildirim yok",
+                    message: isEnglish
+                        ? "Follow requests, water reminders and songs from friends appear here."
+                        : "Takip istekleri, arkadaşlarından gelen su hatırlatmaları ve şarkılar burada görünür.",
+                    palette: .orchid
                 )
             }
         }
+        .environmentObject(router)
+        .sheet(item: $router.presentedSong) { SongDetailSheet(song: $0) }
+        .sheet(item: $openFriend) { FriendDetailView(person: $0) }
+        .socialNotice($notice)
+        .onAppear { social.markSeen() }
+        .onChange(of: events) { _, _ in if scenePhase == .active { social.markSeen() } }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { social.markSeen() } }
     }
 
-    private func notificationSection(title: String, items: [AppNotification]) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            AuraSectionHeader(title: title) {
-                AuraBadge(text: "\(items.count)")
+    private func section(_ title: String, _ events: [SocialEvent]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            AuraSectionHeader(title: title)
+            LazyVStack(alignment: .leading, spacing: 4) {
+                ForEach(events) { row($0) }
             }
-
-            VStack(spacing: 12) {
-                ForEach(items) { notification in
-                    NotificationRow(notification: notification, isEnglish: isEnglish)
-                }
-            }
+            .auraCard(padding: 14)
         }
     }
-}
 
-struct AppNotification: Identifiable {
-    let id = UUID()
-    let icon: String
-    let iconColor: Color
-    let title: String
-    let titleEn: String
-    let body: String
-    let bodyEn: String
-    let timeAgo: String
-    let timeAgoEn: String
-    var isNew: Bool = false
-}
+    @ViewBuilder private func row(_ event: SocialEvent) -> some View {
+        let name = event.person.name
+        let date = event.date.formatted(
+            .relative(presentation: .named).locale(Locale(identifier: languageManager.currentLanguage))
+        )
+        switch event.kind {
+        case .song(let song):
+            SongRow(song: song, caption: "\(name) · \(date)") { EmptyView() }
+        case .water:
+            personRow(
+                event.person, icon: "drop.fill", tint: .auraWater,
+                text: isEnglish ? "\(name) reminded you to drink water" : "\(name) su içmeni hatırlattı", date: date
+            )
+        case .accepted:
+            personRow(
+                event.person, icon: "person.2.fill", tint: .auraPositive,
+                text: isEnglish ? "\(name) accepted your request" : "\(name) takip isteğini kabul etti", date: date
+            )
+        }
+    }
 
-struct NotificationRow: View {
-    let notification: AppNotification
-    let isEnglish: Bool
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            AuraIconTile(systemName: notification.icon, tint: notification.iconColor)
-
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(isEnglish ? notification.titleEn : notification.title)
+    private func personRow(_ person: SocialPerson, icon: String, tint: Color, text: String, date: String) -> some View {
+        Button {
+            AuraHaptics.tap()
+            openFriend = person
+        } label: {
+            HStack(spacing: 12) {
+                AuraIconTile(systemName: icon, tint: tint, size: 48)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(text)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.auraInk)
                         .fixedSize(horizontal: false, vertical: true)
-
-                    Spacer(minLength: 4)
-
-                    if notification.isNew {
-                        AuraBadge(
-                            text: isEnglish ? "NEW" : "YENİ",
-                            tint: notification.iconColor,
-                            filled: true
-                        )
-                    }
+                    Text(date).font(.caption).foregroundStyle(Color.auraInkSoft)
                 }
-
-                Text(isEnglish ? notification.bodyEn : notification.body)
-                    .font(.subheadline)
-                    .foregroundStyle(Color.auraInkSoft)
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Text(isEnglish ? notification.timeAgoEn : notification.timeAgo)
-                    .font(.caption.weight(.medium))
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.bold))
                     .foregroundStyle(Color.auraInkFaint)
-                    .padding(.top, 2)
             }
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .auraCard(padding: 16)
-        .overlay(alignment: .leading) {
-            if notification.isNew {
-                // Inset from the edge so it clears the card's rounded corners.
-                Capsule()
-                    .fill(notification.iconColor)
-                    .frame(width: 3)
-                    .padding(.vertical, 24)
-                    .padding(.leading, 7)
-            }
-        }
+        .buttonStyle(AuraPressStyle(scale: 0.985))
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Opens the notification list, and counts what is unread.
+struct NotificationBell: View {
+    @EnvironmentObject private var router: AppRouter
+    @EnvironmentObject private var languageManager: LanguageManager
+    @ObservedObject private var social = SocialManager.shared
+
+    var body: some View {
+        let count = social.unreadCount
+
+        AuraIconButton(
+            systemName: count > 0 ? "bell.fill" : "bell",
+            label: languageManager.currentLanguage == "en" ? "Notifications" : "Bildirimler",
+            size: 46
+        ) {
+            AuraHaptics.tap()
+            router.openNotifications()
+        }
+        .overlay(alignment: .topTrailing) {
+            if count > 0 {
+                Text("\(min(count, 99))")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .frame(minWidth: 19, minHeight: 19)
+                    .background(.auraSunrise, in: Capsule())
+                    .offset(x: 3, y: -2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityValue(count > 0 ? "\(count)" : "")
     }
 }

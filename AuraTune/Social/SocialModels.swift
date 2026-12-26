@@ -102,6 +102,34 @@ struct SocialNudge: Identifiable, Equatable {
     }
 }
 
+struct SocialFriendship {
+    let other: String
+    let status: String
+    /// Whether this account asked.
+    let isMine: Bool
+    var acceptedAt: Date?
+}
+
+/// One row of the notification list.
+struct SocialEvent: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case water
+        case song(SongSuggestion)
+        case accepted
+    }
+
+    let id: String
+    let person: SocialPerson
+    let kind: Kind
+    let date: Date
+}
+
+extension SocialEvent {
+    init(nudge: SocialNudge, person: SocialPerson) {
+        self.init(id: nudge.id, person: person, kind: nudge.song.map(Kind.song) ?? .water, date: nudge.date)
+    }
+}
+
 struct SocialBlock: Identifiable, Equatable {
     /// The blocked account.
     let id: String
