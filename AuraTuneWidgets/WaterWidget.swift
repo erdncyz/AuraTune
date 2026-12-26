@@ -2,14 +2,14 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
-/// The plus on the widget. It runs without opening the app, which takes the glass
+/// The plus on the widget. It runs without opening the app, which takes the water
 /// over the next time it is active.
 struct LogGlassIntent: AppIntent {
     static let title: LocalizedStringResource = "widget.water.add"
     static let isDiscoverable = false
 
     func perform() async throws -> some IntentResult {
-        WidgetStore.logGlassFromWidget()
+        WidgetStore.logContainerFromWidget()
         return .result()
     }
 }
@@ -17,7 +17,7 @@ struct LogGlassIntent: AppIntent {
 struct WaterEntry: TimelineEntry {
     let date: Date
     let state: WaterWidgetState
-    let log: WidgetGlassLog
+    let log: WidgetWaterLog
 }
 
 struct WaterProvider: TimelineProvider {
@@ -43,13 +43,19 @@ struct WaterProvider: TimelineProvider {
     }
 
     private func entry(at date: Date) -> WaterEntry {
-        WaterEntry(date: date, state: WidgetStore.water ?? WaterWidgetState(), log: WidgetStore.glassLog)
+        WaterEntry(date: date, state: WidgetStore.water ?? WaterWidgetState(), log: WidgetStore.waterLog)
     }
 
     private var sample: WaterEntry {
         let isEnglish = Locale.preferredLanguages.first?.hasPrefix("tr") != true
-        let state = WaterWidgetState(isEnglish: isEnglish, glasses: 5, day: Date())
-        return WaterEntry(date: Date(), state: state, log: WidgetGlassLog())
+        let state = WaterWidgetState(
+            isEnglish: isEnglish,
+            container: WaterContainer(style: .sport, millilitres: 750),
+            goalMillilitres: 2250,
+            millilitres: 1500,
+            day: Date()
+        )
+        return WaterEntry(date: Date(), state: state, log: WidgetWaterLog())
     }
 }
 
@@ -92,7 +98,7 @@ private struct WaterWidgetView: View {
                     .disabled(!values.canAdd)
             }
         case .accessoryInline:
-            Label(values.countText, systemImage: "drop.fill")
+            Label(values.countText, systemImage: values.container.isPlainGlass ? "drop.fill" : "waterbottle.fill")
         case .systemMedium:
             WaterWidgetMedium(values: values, add: addButton)
         default:

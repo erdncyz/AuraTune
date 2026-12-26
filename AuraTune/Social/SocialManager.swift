@@ -574,7 +574,7 @@ final class SocialManager: ObservableObject {
     }
 
     /// The buttons also show on Apple Watch, and run here on the iPhone.
-    static func notificationCategories(isEnglish: Bool) -> [UNNotificationCategory] {
+    static func notificationCategories(isEnglish: Bool, container: WaterContainer) -> [UNNotificationCategory] {
         func action(_ id: String, _ english: String, _ turkish: String, _ icon: String, _ options: UNNotificationActionOptions = []) -> UNNotificationAction {
             UNNotificationAction(
                 identifier: id, title: isEnglish ? english : turkish, options: options,
@@ -585,8 +585,9 @@ final class SocialManager: ObservableObject {
             UNNotificationCategory(identifier: id, actions: actions, intentIdentifiers: [], options: [])
         }
         let remind = action(NotificationAction.waterBack, "Remind them too", "Ona da su hatırlat", "drop")
+        let drank = container.answerTitle(isEnglish: isEnglish)
         return [
-            category("FRIEND_WATER", [action(NotificationAction.drank, "I drank it", "İçtim", "drop.fill"), remind]),
+            category("FRIEND_WATER", [action(NotificationAction.drank, drank, drank, "drop.fill"), remind]),
             category("FRIEND_SONG", [
                 action(NotificationAction.listen, "Listen", "Dinle", "play.fill", [.foreground]),
                 action(NotificationAction.like, "Like", "Beğen", "heart.fill"),
@@ -613,7 +614,7 @@ final class SocialManager: ObservableObject {
         do {
             switch action {
             case NotificationAction.drank:
-                RemindersManager.shared.logGlass()
+                RemindersManager.shared.logContainer()
             case NotificationAction.waterBack:
                 try await remindWater(from)
             case NotificationAction.songBack:

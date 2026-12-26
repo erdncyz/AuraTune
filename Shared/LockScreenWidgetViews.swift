@@ -6,7 +6,7 @@ import WidgetKit
 
 // MARK: - Water
 
-/// The day's progress as a ring around the number of glasses.
+/// The day's progress as a ring around the bottle and the amount.
 struct WaterLockCircle: View {
     let values: WaterWidgetValues
 
@@ -19,14 +19,24 @@ struct WaterLockCircle: View {
                 .stroke(.white, style: StrokeStyle(lineWidth: 5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .widgetAccentable()
-            VStack(spacing: 0) {
-                Image(systemName: values.isDone ? "checkmark" : "drop.fill")
-                    .font(.system(size: 12, weight: .bold))
-                    .widgetAccentable()
-                Text("\(values.glasses)")
-                    .font(.system(size: 21, weight: .bold, design: .rounded).monospacedDigit())
+            VStack(spacing: 1) {
+                Group {
+                    if values.isDone {
+                        Image(systemName: "checkmark").font(.system(size: 13, weight: .bold))
+                    } else {
+                        WaterContainerArt(style: values.container.style, level: values.progress, finish: .plain)
+                    }
+                }
+                .frame(height: 20)
+                .widgetAccentable()
+                Text(values.container.isPlainGlass
+                     ? "\(values.millilitres / values.container.millilitres)"
+                     : values.litres(values.millilitres))
+                    .font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
+                    .lineLimit(1)
                     .minimumScaleFactor(0.6)
             }
+            .padding(.horizontal, 8)
         }
         .padding(4)
         .foregroundStyle(.white)
@@ -43,43 +53,31 @@ struct WaterLockRectangle<Add: View>: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 4) {
-                    Image(systemName: values.isDone ? "checkmark.seal.fill" : "drop.fill")
-                        .font(.system(size: 13, weight: .bold))
-                    Text(values.countText)
-                }
-                .font(.system(size: 15, weight: .bold))
+            WaterContainerArt(style: values.container.style, level: values.progress, finish: .plain)
+                .frame(maxWidth: 34, maxHeight: 54)
                 .widgetAccentable()
-                bar
-                Text(values.nextText ?? values.statusText)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(values.countText)
+                    .font(.system(size: 16, weight: .bold))
+                    .widgetAccentable()
+                Text(values.statusText)
                     .font(.system(size: 13, weight: .medium))
                     .opacity(0.8)
+                if let next = values.nextText {
+                    Text(next)
+                        .font(.system(size: 12, weight: .medium))
+                        .opacity(0.7)
+                }
             }
             .lineLimit(1)
-            .minimumScaleFactor(0.75)
+            .minimumScaleFactor(0.7)
             .frame(maxWidth: .infinity, alignment: .leading)
 
             add(WaterLockAddFace(values: values))
         }
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var bar: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.25))
-                if values.glasses > 0 {
-                    Capsule()
-                        .fill(.white)
-                        .frame(width: max(geo.size.height, geo.size.width * values.progress))
-                        .widgetAccentable()
-                }
-            }
-        }
-        .frame(height: 6)
-        .accessibilityHidden(true)
     }
 }
 
@@ -94,7 +92,7 @@ struct WaterLockAddFace: View {
             .background(.white.opacity(0.25), in: Circle())
             .contentShape(Circle())
             .opacity(values.canAdd ? 1 : 0.5)
-            .accessibilityLabel(values.addTitle)
+            .accessibilityLabel(values.addLabel)
     }
 }
 

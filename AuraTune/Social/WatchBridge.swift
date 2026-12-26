@@ -30,12 +30,23 @@ final class WatchBridge: NSObject, WCSessionDelegate {
     private var state: WatchState {
         let social = SocialManager.shared
         let water = RemindersManager.shared.waterSettings
+        let container = water.container
+        let isToday = Calendar.current.isDateInToday(water.lastLogDate)
+        let isEnglish = LanguageManager.shared.currentLanguage == "en"
         return WatchState(
-            isEnglish: LanguageManager.shared.currentLanguage == "en",
+            isEnglish: isEnglish,
             isSignedIn: social.card != nil,
-            glasses: Calendar.current.isDateInToday(water.lastLogDate) ? water.glassesToday : 0,
+            glasses: isToday ? water.glassesToday : 0,
             goal: water.dailyGoalGlasses,
             day: Calendar.current.startOfDay(for: Date()),
+            bottle: container.isPlainGlass ? nil : .init(
+                amount: container.amountText(isEnglish: isEnglish),
+                logTitle: container.logTitle(isEnglish: isEnglish),
+                millilitres: container.millilitres,
+                drunk: isToday ? water.millilitresToday : 0,
+                goal: water.dailyGoalMillilitres,
+                maximum: water.maximumMillilitres
+            ),
             song: social.todaySong.map { .init(title: $0.title, artist: $0.artist) },
             friends: social.friends.prefix(50).map { friend in
                 let day = social.shared[friend.id]
@@ -62,7 +73,7 @@ final class WatchBridge: NSObject, WCSessionDelegate {
         do {
             switch command.kind {
             case .logGlass:
-                RemindersManager.shared.logGlass()
+                RemindersManager.shared.logWater(command.millilitres ?? WaterContainer.glassMillilitres)
                 sendState()
                 return WatchReply(isDone: true, message: isEnglish ? "Logged" : "Kaydedildi")
             case .remindWater:
@@ -99,7 +110,7 @@ final class WatchBridge: NSObject, WCSessionDelegate {
         }
     }
 
-    /// Glasses logged while the iPhone was out of reach.
+    /// Water logged while the iPhone was out of reach.
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
         guard let command = WatchCoding.unpack(WatchCommand.self, from: userInfo),
               Calendar.current.isDateInToday(command.sentAt) else { return }

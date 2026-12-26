@@ -12,6 +12,17 @@ nonisolated struct WatchState: Codable, Equatable, Sendable {
         var latestLike: String?
     }
 
+    /// What one tap logs when it is not the classic glass.
+    struct Bottle: Codable, Equatable, Sendable {
+        /// "750 ml", already worded in the app language, like `logTitle`.
+        var amount: String
+        var logTitle: String
+        var millilitres: Int
+        var drunk: Int
+        var goal: Int
+        var maximum: Int
+    }
+
     struct Song: Codable, Equatable, Sendable {
         var title: String
         var artist: String
@@ -22,6 +33,8 @@ nonisolated struct WatchState: Codable, Equatable, Sendable {
     var glasses = 0
     var goal = 8
     var day = Date.distantPast
+    /// Nil for the classic glass, and from an iPhone app that does not know bottles.
+    var bottle: Bottle?
     var song: Song?
     var friends: [Friend] = []
 }
@@ -34,6 +47,8 @@ nonisolated struct WatchCommand: Codable, Sendable {
 
     var kind: Kind
     var friend: String?
+    /// How much `logGlass` adds: what the watch showed when it was tapped. Nil is a glass.
+    var millilitres: Int?
     /// A command that waited too long for the iPhone is dropped.
     var sentAt = Date()
 }

@@ -2,7 +2,7 @@ import Foundation
 
 /// What the app and its widgets tell each other, as small files in their shared
 /// container. Every file has one writer: the app writes what is shown, the widget
-/// only counts the glasses that were tapped on it. So neither can undo the other.
+/// only adds up the water that was tapped on it. So neither can undo the other.
 nonisolated enum WidgetStore {
     static let appGroup = "group.com.auratune.app"
 
@@ -12,7 +12,7 @@ nonisolated enum WidgetStore {
     }
 
     private static let waterFile = "water.json"
-    private static let glassLogFile = "widget-glasses.json"
+    private static let waterLogFile = "widget-glasses.json"
     private static let dailyFile = "daily.json"
 
     private static let folder: URL = {
@@ -31,7 +31,7 @@ nonisolated enum WidgetStore {
     }()
 
     static var water: WaterWidgetState? { read(waterFile) }
-    static var glassLog: WidgetGlassLog { read(glassLogFile) ?? WidgetGlassLog() }
+    static var waterLog: WidgetWaterLog { read(waterLogFile) ?? WidgetWaterLog() }
     static var daily: DailyWidgetState? { read(dailyFile) }
 
     /// - Returns: whether anything changed, so widgets are only redrawn when needed.
@@ -50,15 +50,15 @@ nonisolated enum WidgetStore {
     }
 
     /// Called by the widget's button.
-    static func logGlassFromWidget(now: Date = Date()) {
+    static func logContainerFromWidget(now: Date = Date()) {
         let state = water ?? WaterWidgetState()
-        var log = glassLog
-        guard state.glasses(on: now, log: log) < state.maximumGlasses else { return }
+        var log = waterLog
+        guard state.canAdd(on: now, log: log) else { return }
         if !Calendar.current.isDate(log.day, inSameDayAs: now) {
-            log = WidgetGlassLog(day: now, count: 0)
+            log = WidgetWaterLog(day: now)
         }
-        log.count += 1
-        _ = write(log, to: glassLogFile)
+        log.millilitres += state.container.millilitres
+        _ = write(log, to: waterLogFile)
     }
 
     private static func read<Value: Decodable>(_ name: String) -> Value? {
@@ -72,30 +72,50 @@ nonisolated enum WidgetStore {
     }
 }
 
-/// The glasses tapped on the widget on one day, whether the app has seen them or not.
-nonisolated struct WidgetGlassLog: Codable, Equatable {
+/// The water tapped on the widget on one day, whether the app has seen it or not.
+nonisolated struct WidgetWaterLog: Codable, Equatable {
     var day = Date.distantPast
-    var count = 0
+    var millilitres = 0
 
-    func count(on date: Date) -> Int {
-        Calendar.current.isDate(day, inSameDayAs: date) ? count : 0
+    func millilitres(on date: Date) -> Int {
+        Calendar.current.isDate(day, inSameDayAs: date) ? millilitres : 0
+    }
+}
+
+nonisolated extension WidgetWaterLog {
+    private enum OldKeys: String, CodingKey { case count }
+
+    /// Up to 1.8 the log counted glasses. Read as empty, today's would be added again.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let glasses = try decoder.container(keyedBy: OldKeys.self).decodeIfPresent(Int.self, forKey: .count) ?? 0
+        self.init(
+            day: try values.decode(Date.self, forKey: .day),
+            millilitres: try values.decodeIfPresent(Int.self, forKey: .millilitres)
+                ?? glasses * WaterContainer.glassMillilitres
+        )
     }
 }
 
 nonisolated struct WaterWidgetState: Codable, Equatable {
     var isEnglish = false
-    var goalGlasses = 8
-    var maximumGlasses = 13
-    var glasses = 0
+    var container = WaterContainer()
+    var goalMillilitres = 2000
+    var maximumMillilitres = 3250
+    var millilitres = 0
     var day = Date.distantPast
-    /// The part of the widget's own count that `glasses` already contains.
-    var absorbed = WidgetGlassLog()
+    /// The part of the widget's own log that `millilitres` already contains.
+    var absorbed = WidgetWaterLog()
     /// Minutes of the day at which a reminder arrives; empty when they are off.
     var reminderMinutes: [Int] = []
 
-    func glasses(on date: Date, log: WidgetGlassLog) -> Int {
-        let known = Calendar.current.isDate(day, inSameDayAs: date) ? glasses : 0
-        return known + max(0, log.count(on: date) - absorbed.count(on: date))
+    func millilitres(on date: Date, log: WidgetWaterLog) -> Int {
+        let known = Calendar.current.isDate(day, inSameDayAs: date) ? millilitres : 0
+        return known + max(0, log.millilitres(on: date) - absorbed.millilitres(on: date))
+    }
+
+    func canAdd(on date: Date, log: WidgetWaterLog) -> Bool {
+        millilitres(on: date, log: log) + container.millilitres <= maximumMillilitres
     }
 
     func nextReminder(after date: Date) -> Date? {
@@ -103,6 +123,30 @@ nonisolated struct WaterWidgetState: Codable, Equatable {
         return reminderMinutes
             .compactMap { Calendar.current.date(bySettingHour: $0 / 60, minute: $0 % 60, second: 0, of: start) }
             .first { $0 > date }
+    }
+}
+
+nonisolated extension WaterWidgetState {
+    private enum OldKeys: String, CodingKey { case goalGlasses, maximumGlasses, glasses }
+
+    /// Also reads what 1.8 wrote, which counted glasses, until the app is opened again.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let old = try decoder.container(keyedBy: OldKeys.self)
+        func amount(_ key: CodingKeys, _ oldKey: OldKeys) throws -> Int {
+            try values.decodeIfPresent(Int.self, forKey: key)
+                ?? old.decode(Int.self, forKey: oldKey) * WaterContainer.glassMillilitres
+        }
+        self.init(
+            isEnglish: try values.decode(Bool.self, forKey: .isEnglish),
+            container: try values.decodeIfPresent(WaterContainer.self, forKey: .container) ?? WaterContainer(),
+            goalMillilitres: try amount(.goalMillilitres, .goalGlasses),
+            maximumMillilitres: try amount(.maximumMillilitres, .maximumGlasses),
+            millilitres: try amount(.millilitres, .glasses),
+            day: try values.decode(Date.self, forKey: .day),
+            absorbed: try values.decode(WidgetWaterLog.self, forKey: .absorbed),
+            reminderMinutes: try values.decode([Int].self, forKey: .reminderMinutes)
+        )
     }
 }
 

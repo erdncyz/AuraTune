@@ -8,19 +8,34 @@ enum WidgetPublisher {
     /// Sent when the planned songs have changed, for previews that are on screen.
     static let dailyDidChange = PassthroughSubject<Void, Never>()
 
-    static func publish(_ settings: WaterSettings, reminderMinutes: [Int], absorbed: WidgetGlassLog) {
-        let state = WaterWidgetState(
+    static func publish(_ settings: WaterSettings, reminderMinutes: [Int], absorbed: WidgetWaterLog) {
+        let state = waterState(
+            settings,
             isEnglish: LanguageManager.shared.currentLanguage == "en",
-            goalGlasses: settings.dailyGoalGlasses,
-            maximumGlasses: settings.maximumGlasses,
-            glasses: settings.glassesToday,
-            day: settings.lastLogDate,
-            absorbed: absorbed,
-            reminderMinutes: reminderMinutes
+            reminderMinutes: reminderMinutes,
+            absorbed: absorbed
         )
         if WidgetStore.save(state) {
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.Kind.water)
         }
+    }
+
+    static func waterState(
+        _ settings: WaterSettings,
+        isEnglish: Bool,
+        reminderMinutes: [Int],
+        absorbed: WidgetWaterLog = WidgetWaterLog()
+    ) -> WaterWidgetState {
+        WaterWidgetState(
+            isEnglish: isEnglish,
+            container: settings.container,
+            goalMillilitres: settings.dailyGoalMillilitres,
+            maximumMillilitres: settings.maximumMillilitres,
+            millilitres: settings.millilitresToday,
+            day: settings.lastLogDate,
+            absorbed: absorbed,
+            reminderMinutes: reminderMinutes
+        )
     }
 
     /// The same songs, on the same days, as the notifications.

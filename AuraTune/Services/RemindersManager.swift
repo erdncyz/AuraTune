@@ -12,15 +12,30 @@ nonisolated struct WaterSettings: Codable, Equatable {
     var endTime: Date = Calendar.current.date(bySettingHour: 22, minute: 0, second: 0, of: Date()) ?? Date()
     /// User-selected daily water goal in liters (e.g. 2.0 = 2 litres)
     var dailyGoalLiters: Double = 2.0
-    var glassesToday: Int = 0
+    var millilitresToday: Int = 0
     var lastLogDate: Date = Date.distantPast
+    /// What was chosen to drink from; nil until then, and in what older versions saved.
+    var chosenContainer: WaterContainer?
+
+    var container: WaterContainer { chosenContainer ?? WaterContainer() }
 
     /// 1 glass = 250 ml = 0.25 L
     var dailyGoalGlasses: Int { max(1, Int((dailyGoalLiters / 0.25).rounded())) }
-    /// A few glasses above the goal may be logged, then it is most likely a mistake.
-    var maximumGlasses: Int { dailyGoalGlasses + 5 }
-    /// Total litres drunk today based on logged glasses
-    var litersToday: Double { Double(glassesToday) * 0.25 }
+    var dailyGoalMillilitres: Int { dailyGoalGlasses * WaterContainer.glassMillilitres }
+    /// A little more than the goal may be logged, then it is most likely a mistake.
+    var maximumMillilitres: Int { dailyGoalMillilitres + max(1250, 2 * container.millilitres) }
+    var litersToday: Double { Double(millilitresToday) / 1000 }
+
+    /// Today's amount in glasses, for friends, the watch and older versions. It only
+    /// reaches the goal when the goal itself is reached.
+    var glassesToday: Int {
+        let glasses = Int((Double(millilitresToday) / Double(WaterContainer.glassMillilitres)).rounded())
+        return millilitresToday < dailyGoalMillilitres ? min(glasses, dailyGoalGlasses - 1) : glasses
+    }
+
+    func canLog(_ millilitres: Int) -> Bool {
+        millilitresToday + millilitres <= maximumMillilitres
+    }
 
     /// The minutes of the day at which a reminder arrives. When there is no room for
     /// all of them, they are thinned out evenly instead of ending early.
@@ -35,6 +50,42 @@ nonisolated struct WaterSettings: Codable, Equatable {
         let all = Array(stride(from: start, through: end, by: max(15, intervalMinutes)))
         guard all.count > limit else { return all }
         return (0..<limit).map { all[$0 * all.count / limit] }
+    }
+}
+
+nonisolated extension WaterSettings {
+    private enum CodingKeys: String, CodingKey {
+        case isEnabled, intervalMinutes, startTime, endTime, dailyGoalLiters
+        case glassesToday, millilitresToday, lastLogDate, chosenContainer
+    }
+
+    /// Older versions only know glasses, and leave the millilitres out when they save.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            isEnabled: try values.decode(Bool.self, forKey: .isEnabled),
+            intervalMinutes: try values.decode(Int.self, forKey: .intervalMinutes),
+            startTime: try values.decode(Date.self, forKey: .startTime),
+            endTime: try values.decode(Date.self, forKey: .endTime),
+            dailyGoalLiters: try values.decode(Double.self, forKey: .dailyGoalLiters),
+            millilitresToday: try values.decodeIfPresent(Int.self, forKey: .millilitresToday)
+                ?? values.decode(Int.self, forKey: .glassesToday) * WaterContainer.glassMillilitres,
+            lastLogDate: try values.decode(Date.self, forKey: .lastLogDate),
+            chosenContainer: try values.decodeIfPresent(WaterContainer.self, forKey: .chosenContainer)
+        )
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(isEnabled, forKey: .isEnabled)
+        try values.encode(intervalMinutes, forKey: .intervalMinutes)
+        try values.encode(startTime, forKey: .startTime)
+        try values.encode(endTime, forKey: .endTime)
+        try values.encode(dailyGoalLiters, forKey: .dailyGoalLiters)
+        try values.encode(glassesToday, forKey: .glassesToday)
+        try values.encode(millilitresToday, forKey: .millilitresToday)
+        try values.encode(lastLogDate, forKey: .lastLogDate)
+        try values.encodeIfPresent(chosenContainer, forKey: .chosenContainer)
     }
 }
 
@@ -65,7 +116,13 @@ final class RemindersManager: ObservableObject {
     static let shared = RemindersManager()
 
     @Published var waterSettings: WaterSettings = WaterSettings() {
-        didSet { publishWidget() }
+        didSet {
+            publishWidget()
+            // The buttons of the reminders name the bottle.
+            if waterSettings.container != oldValue.container {
+                NotificationManager.shared.registerNotificationCategories()
+            }
+        }
     }
     @Published var hasSavedWaterSettings: Bool = false
     @Published var medicines: [MedicineReminder] = [] {
@@ -74,8 +131,8 @@ final class RemindersManager: ObservableObject {
     @Published var waterMotivations: [String] = []
     @Published var medicineRewards: MedicineRewardState = MedicineRewardState()
 
-    /// The glasses tapped on the widget that are already part of `waterSettings`.
-    private var absorbedGlasses = WidgetStore.water?.absorbed ?? WidgetGlassLog()
+    /// What was tapped on the widget and is already part of `waterSettings`.
+    private var absorbedWater = WidgetStore.water?.absorbed ?? WidgetWaterLog()
 
     private let waterKey = "aura_waterSettings"
     private let medicineKey = "aura_medicineReminders"
@@ -121,7 +178,7 @@ final class RemindersManager: ObservableObject {
     /// or uploads what belongs to someone else.
     private func handOver(to userID: String) {
         // What was tapped on the widget until now belongs to the previous account.
-        resetGlassesIfNewDay()
+        resetWaterIfNewDay()
         stopReminders()
         if owner == nil {
             // Saved before the copies were separate: it goes to the first account.
@@ -208,8 +265,9 @@ final class RemindersManager: ObservableObject {
     func saveWaterSettings(_ settings: WaterSettings) {
         var settings = settings
         // The draft was copied when the page opened; what was drunk since then stays.
-        settings.glassesToday = waterSettings.glassesToday
+        settings.millilitresToday = waterSettings.millilitresToday
         settings.lastLogDate = waterSettings.lastLogDate
+        settings.chosenContainer = waterSettings.chosenContainer
         waterSettings = settings
         persistWater()
         hasSavedWaterSettings = true
@@ -220,12 +278,27 @@ final class RemindersManager: ObservableObject {
         }
     }
 
+    func chooseContainer(_ container: WaterContainer) {
+        waterSettings.chosenContainer = container
+        persistWater()
+    }
+
+    /// One whole bottle, or whatever was chosen to drink from.
+    func logContainer() {
+        logWater(waterSettings.container.millilitres)
+    }
+
+    /// A 250 ml glass, whatever was chosen to drink from.
     func logGlass() {
-        resetGlassesIfNewDay()
-        guard waterSettings.glassesToday < waterSettings.maximumGlasses else { return }
+        logWater(WaterContainer.glassMillilitres)
+    }
+
+    func logWater(_ millilitres: Int) {
+        resetWaterIfNewDay()
+        guard waterSettings.canLog(millilitres) else { return }
 
         var settings = waterSettings
-        settings.glassesToday += 1
+        settings.millilitresToday += millilitres
         settings.lastLogDate = Date()
         waterSettings = settings
         persistWater()
@@ -247,11 +320,6 @@ final class RemindersManager: ObservableObject {
         persistMedicineRewards()
     }
 
-    func resetGlassesToday() {
-        waterSettings.glassesToday = 0
-        persistWater()
-    }
-
     /// Everything on this device right now.
     var current: ReminderSnapshot {
         ReminderSnapshot(
@@ -262,35 +330,36 @@ final class RemindersManager: ObservableObject {
         )
     }
 
-    /// Takes back only what one glass changed. The plan may have been saved since, and
-    /// glasses from another device may have arrived.
-    func undoGlass(before: ReminderSnapshot, after: ReminderSnapshot) {
+    /// Takes back only what one tap changed. The plan may have been saved since, and
+    /// water from another device may have arrived.
+    func undoWater(before: ReminderSnapshot, after: ReminderSnapshot) {
         let result = ReminderMerge.merge(local: before, base: after, server: CloudReminderState(current))
         waterSettings = result.waterSettings
         persistWater()
     }
 
-    func resetGlassesIfNewDay() {
-        defer { absorbWidgetGlasses() }
+    func resetWaterIfNewDay() {
+        defer { absorbWidgetWater() }
         guard !Calendar.current.isDateInToday(waterSettings.lastLogDate) else { return }
 
         // Every device starts the day by itself, so these resets are not uploaded.
         // Sent as news, they would replace what another device logged last night.
-        if waterSettings.glassesToday != 0 {
-            waterSettings.glassesToday = 0
+        if waterSettings.millilitresToday != 0 {
+            waterSettings.millilitresToday = 0
             persistWater(upload: false)
         }
     }
 
-    /// Takes over the glasses that were added on the widget while the app was closed.
-    private func absorbWidgetGlasses() {
-        let log = WidgetStore.glassLog
-        let new = log.count(on: Date()) - absorbedGlasses.count(on: Date())
+    /// Takes over what was added on the widget while the app was closed.
+    private func absorbWidgetWater() {
+        let log = WidgetStore.waterLog
+        let new = log.millilitres(on: Date()) - absorbedWater.millilitres(on: Date())
         guard new > 0 else { return }
 
-        absorbedGlasses = log
+        absorbedWater = log
         var settings = waterSettings
-        settings.glassesToday = min(settings.glassesToday + new, settings.maximumGlasses)
+        // The widget already stopped at the maximum it knew.
+        settings.millilitresToday += new
         settings.lastLogDate = Date()
         waterSettings = settings
         persistWater()
@@ -305,7 +374,7 @@ final class RemindersManager: ObservableObject {
     }
 
     private func publishWidget() {
-        WidgetPublisher.publish(waterSettings, reminderMinutes: scheduledWaterMinutes, absorbed: absorbedGlasses)
+        WidgetPublisher.publish(waterSettings, reminderMinutes: scheduledWaterMinutes, absorbed: absorbedWater)
     }
 
     /// Fetches fresh AI water motivation messages and re-schedules notifications with them.
@@ -392,7 +461,7 @@ final class RemindersManager: ObservableObject {
 
     /// Runs whenever the app opens or closes, which is also when a new day shows up.
     func refreshAllReminderSchedules() {
-        resetGlassesIfNewDay()
+        resetWaterIfNewDay()
         resetMedicineRewardsIfNewDay()
 
         if waterSettings.isEnabled {

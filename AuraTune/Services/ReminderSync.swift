@@ -90,13 +90,17 @@ nonisolated enum ReminderMerge {
             result.endTime = ours.endTime
             result.dailyGoalLiters = ours.dailyGoalLiters
         }
+        // An older version on another device saves without the bottle; that is no choice.
+        if ours.chosenContainer != base.chosenContainer || theirs.chosenContainer == nil {
+            result.chosenContainer = ours.chosenContainer
+        }
 
         // A count from another day says nothing about today.
-        func glasses(_ settings: WaterSettings) -> Int {
-            isToday(settings.lastLogDate) ? settings.glassesToday : 0
+        func drunk(_ settings: WaterSettings) -> Int {
+            isToday(settings.lastLogDate) ? settings.millilitresToday : 0
         }
-        if glasses(ours) != glasses(base) {
-            result.glassesToday = sum(glasses(ours), glasses(base), glasses(theirs))
+        if drunk(ours) != drunk(base) {
+            result.millilitresToday = sum(drunk(ours), drunk(base), drunk(theirs))
             result.lastLogDate = max(ours.lastLogDate, theirs.lastLogDate)
         }
         return result
@@ -147,7 +151,7 @@ nonisolated enum ReminderMerge {
 }
 
 nonisolated extension WaterSettings {
-    /// Everything but today's count. The times only carry an hour and a minute.
+    /// Everything but the bottle and today's amount. The times only carry an hour and a minute.
     func hasSamePlan(as other: WaterSettings) -> Bool {
         func minutes(_ date: Date) -> DateComponents {
             Calendar.current.dateComponents([.hour, .minute], from: date)

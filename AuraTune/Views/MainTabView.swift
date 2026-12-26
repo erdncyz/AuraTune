@@ -330,6 +330,13 @@ struct MainTabView: View {
 
     // MARK: - Reminder prompt
 
+    /// The amount on a line of its own: the button is only half as wide as the card.
+    private var waterAnswer: String {
+        RemindersManager.shared.waterSettings.container
+            .answerTitle(isEnglish: isEnglish)
+            .replacingOccurrences(of: " · ", with: "\n")
+    }
+
     private func foregroundPromptCard(_ prompt: NotificationManager.ForegroundPrompt) -> some View {
         let isWater = prompt.type == .water
         let tint: Color = isWater ? .auraWater : .auraMedicine
@@ -377,10 +384,11 @@ struct MainTabView: View {
 
             actions {
                 if isWater {
-                    Button(isEnglish ? "I drank it" : "İçtim") {
+                    Button(waterAnswer) {
                         notificationManager.handleForegroundWaterDrunk()
                     }
                     .buttonStyle(AuraPrimaryButtonStyle(tint: .auraWater, height: 46))
+                    .accessibilityLabel(waterAnswer.replacingOccurrences(of: "\n", with: ", "))
 
                     Button(isEnglish ? "In 15 min" : "15 dk sonra") {
                         notificationManager.snoozeForegroundWaterReminder()

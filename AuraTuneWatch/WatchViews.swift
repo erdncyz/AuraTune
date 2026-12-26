@@ -41,12 +41,25 @@ struct WatchHomeView: View {
     }
 
     private var waterRow: some View {
-        HStack(spacing: 12) {
-            WaterRing(glasses: link.glassesToday, goal: link.state.goal)
-                .frame(width: 48, height: 48)
+        let bottle = link.bottleToday
+
+        return HStack(spacing: 8) {
+            WaterRing(
+                progress: bottle.map { Double($0.drunk) / Double(max(1, $0.goal)) }
+                    ?? Double(link.glassesToday) / Double(max(1, link.state.goal)),
+                symbol: bottle == nil ? "drop.fill" : "waterbottle.fill"
+            )
+            .frame(width: 48, height: 48)
             VStack(alignment: .leading, spacing: 0) {
-                Text("\(link.glassesToday)/\(link.state.goal)").font(.title3.bold())
-                Text(isEnglish ? "glasses" : "bardak").font(.caption2).foregroundStyle(.secondary)
+                if let bottle {
+                    Text("\(litres(bottle.drunk))/\(litres(bottle.goal)) L").font(.title3.bold())
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                    Text("+\(bottle.amount)").font(.caption2).foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                } else {
+                    Text("\(link.glassesToday)/\(link.state.goal)").font(.title3.bold())
+                    Text(isEnglish ? "glasses" : "bardak").font(.caption2).foregroundStyle(.secondary)
+                }
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 0)
@@ -55,25 +68,31 @@ struct WatchHomeView: View {
                     .background(water.opacity(0.25), in: Circle())
             }
             .buttonStyle(.plain)
-            .disabled(link.isBusy)
-            .accessibilityLabel(isEnglish ? "Log a glass" : "Bir bardak ekle")
+            .disabled(link.isBusy || bottle.map { $0.drunk + $0.millilitres > $0.maximum } == true)
+            .accessibilityLabel(bottle?.logTitle ?? (isEnglish ? "Log a glass" : "Bir bardak ekle"))
         }
         .padding(.vertical, 6)
+    }
+
+    private func litres(_ millilitres: Int) -> String {
+        (Double(millilitres) / 1000).formatted(
+            .number.precision(.fractionLength(0...2)).locale(Locale(identifier: isEnglish ? "en_US" : "tr_TR"))
+        )
     }
 }
 
 private struct WaterRing: View {
-    let glasses: Int
-    let goal: Int
+    let progress: Double
+    var symbol = "drop.fill"
 
     var body: some View {
         ZStack {
             Circle().stroke(water.opacity(0.22), lineWidth: 5)
-            Circle().trim(from: 0, to: min(1, Double(glasses) / Double(max(1, goal))))
+            Circle().trim(from: 0, to: min(1, progress))
                 .stroke(water, style: StrokeStyle(lineWidth: 5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.spring, value: glasses)
-            Image(systemName: "drop.fill").foregroundStyle(water)
+                .animation(.spring, value: progress)
+            Image(systemName: symbol).foregroundStyle(water)
         }
         .padding(3)
         .accessibilityHidden(true)
@@ -106,7 +125,7 @@ private struct FriendPage: View {
             if let friend = link.state.friends.first(where: { $0.id == id }) {
                 VStack(spacing: 10) {
                     if let glasses = friend.glasses, let goal = friend.goal {
-                        WaterRing(glasses: glasses, goal: goal).frame(width: 60, height: 60)
+                        WaterRing(progress: Double(glasses) / Double(max(1, goal))).frame(width: 60, height: 60)
                         Text(isEnglish ? "\(glasses) of \(goal) glasses" : "\(glasses) / \(goal) bardak").font(.headline)
                     }
                     if let like = friend.latestLike {

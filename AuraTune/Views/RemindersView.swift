@@ -92,8 +92,7 @@ struct WaterReminderSection: View {
     @State private var lastLog: (before: ReminderSnapshot, after: ReminderSnapshot)?
     @State private var undoDismissTask: Task<Void, Never>?
 
-    /// Grows with Dynamic Type; capped where the ring is drawn so it always fits.
-    @ScaledMetric(relativeTo: .largeTitle) private var ringDiameter: CGFloat = 196
+    @State private var showsContainerSheet = false
 
     private let intervalOptions = [15, 30, 45, 60, 90, 120, 180, 240]
     private let goalRange: ClosedRange<Double> = 1.0...4.5
@@ -186,20 +185,14 @@ struct WaterReminderSection: View {
             )
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            progressRing
+            todayFigures
                 .padding(.top, 20)
 
-            progressSummary
-                .padding(.top, 18)
+            containerRow
+                .padding(.top, 20)
 
-            logButton
-                .padding(.top, 22)
-
-            if showUndoBanner {
-                undoRow
-                    .padding(.top, 12)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+            logButtons
+                .padding(.top, 20)
         }
         .padding(22)
         .frame(maxWidth: .infinity)
@@ -216,20 +209,33 @@ struct WaterReminderSection: View {
         }
         .shadow(color: .black.opacity(0.18), radius: 24, y: 14)
         .environment(\.colorScheme, .dark)
+        .sheet(isPresented: $showsContainerSheet) {
+            WaterContainerSheet(
+                isEnglish: isEnglish,
+                goalMillilitres: goalMillilitres,
+                current: container
+            ) { chosen in
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.8)) {
+                    remindersManager.chooseContainer(chosen)
+                }
+            }
+        }
     }
 
-    private var progressRing: some View {
-        let side = min(ringDiameter, 232)
+    /// The bottle fills up with the day, next to what has been drunk so far.
+    private var todayFigures: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 18))
+            : AnyLayout(HStackLayout(spacing: 22))
 
-        return ZStack {
-            AuraProgressRing(
-                progress: progressFraction,
-                lineWidth: 14,
-                colors: [Color.white, Color(rgb: 0x9BE7F2)],
-                track: Color.white.opacity(0.18)
-            )
+        return layout {
+            LiveWaterContainer(style: container.style, level: progressFraction)
+                .frame(maxWidth: 150)
+                .frame(height: 196)
+                .id(container.style)
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
 
-            VStack(spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(percentText)
                     .font(.footnote.weight(.bold))
                     .foregroundStyle(.white.opacity(0.80))
@@ -237,28 +243,42 @@ struct WaterReminderSection: View {
 
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(litres(remindersManager.waterSettings.litersToday))
-                        .font(.auraNumeral(.largeTitle))
+                        .font(.system(size: 54, weight: .bold, design: .rounded).monospacedDigit())
                         .contentTransition(.numericText())
                     Text(verbatim: "L")
-                        .font(.title3.weight(.semibold))
+                        .font(.title2.weight(.semibold))
                 }
                 .foregroundStyle(.white)
 
                 Text(goalText)
-                    .font(.footnote.weight(.medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white.opacity(0.84))
+
+                Group {
+                    if isGoalReached {
+                        Label(isEnglish ? "Goal reached" : "Hedefe ulaştın", systemImage: "sparkles")
+                    } else {
+                        Text(remainingText)
+                            .contentTransition(.numericText())
+                    }
+                }
+                .font(.headline)
+                .foregroundStyle(.white)
+                .padding(.top, 10)
             }
             .lineLimit(1)
             .minimumScaleFactor(0.6)
-            .padding(.horizontal, 30)
-            // The ring stops growing at some point; its figures stop with it.
-            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(width: side, height: side)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(isEnglish ? "Water today" : "Bugün içilen su")
         .accessibilityValue(progressDescription)
     }
+
+    private var container: WaterContainer { remindersManager.waterSettings.container }
+
+    /// The goal of the draft, as everywhere in the hero.
+    private var goalMillilitres: Int { draftSettings.dailyGoalMillilitres }
 
     private var goalText: String {
         let goal = litres(draftSettings.dailyGoalLiters)
@@ -274,51 +294,81 @@ struct WaterReminderSection: View {
             : "\(drunk) litre içildi, hedef \(goal) litre, yüzde \(percent)"
     }
 
-    private var progressSummary: some View {
-        VStack(spacing: 4) {
-            if isGoalReached {
-                Label(
-                    isEnglish ? "Daily goal achieved" : "Günlük hedefe ulaştın",
-                    systemImage: "sparkles"
-                )
-                .font(.headline)
-                .foregroundStyle(.white)
-            } else {
-                Text(remainingText)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .contentTransition(.numericText())
-            }
-
-            Text(glassesText)
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.84))
-                .contentTransition(.numericText())
-        }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-    }
-
+    /// "2 bottles to go"
     private var remainingText: String {
-        let remaining = max(draftSettings.dailyGoalLiters - remindersManager.waterSettings.litersToday, 0)
-        return isEnglish ? "\(litres(remaining)) L to go" : "\(litres(remaining)) L kaldı"
+        let remaining = max(goalMillilitres - remindersManager.waterSettings.millilitresToday, 0)
+        let count = container.counted(container.count(for: remaining), isEnglish: isEnglish)
+        return isEnglish ? "\(count) to go" : "\(count) kaldı"
     }
 
-    private var glassesText: String {
-        let glasses = remindersManager.waterSettings.glassesToday
-        let goal = draftSettings.dailyGoalGlasses
-        return isEnglish ? "\(glasses) of \(goal) glasses" : "\(glasses) / \(goal) bardak"
-    }
+    /// The chosen bottle; a tap changes it.
+    private var containerRow: some View {
+        Button {
+            AuraHaptics.tap()
+            showsContainerSheet = true
+        } label: {
+            HStack(spacing: 12) {
+                WaterContainerArt(style: container.style, level: 1)
+                    .frame(width: 32, height: 40)
 
-    private var logButton: some View {
-        Button(action: logGlass) {
-            Label(isEnglish ? "Log a glass" : "Bir bardak içtim", systemImage: "plus.circle.fill")
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(remindersManager.waterSettings.chosenContainer == nil
+                         ? (isEnglish ? "Choose your bottle" : "Şişeni seç")
+                         : container.style.name(isEnglish: isEnglish))
+                        .font(.subheadline.weight(.bold))
+                    Text(container.amountText(isEnglish: isEnglish))
+                        .font(.footnote.weight(.medium))
+                        .opacity(0.84)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.bold))
+                    .opacity(0.7)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
-        .buttonStyle(AuraOnAuraButtonStyle())
-        .disabled(remindersManager.waterSettings.glassesToday
+        .buttonStyle(AuraPressStyle())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(isEnglish ? "Changes your bottle" : "Şişeni değiştirir")
+    }
+
+    private var logButtons: some View {
+        VStack(spacing: 10) {
+            Button {
+                log { remindersManager.logContainer() }
+            } label: {
+                Label(container.logTitle(isEnglish: isEnglish), systemImage: "plus.circle.fill")
+            }
+            .buttonStyle(AuraOnAuraButtonStyle())
             // The saved goal: the draft does not count until it is saved.
-            >= remindersManager.waterSettings.maximumGlasses)
+            .disabled(!remindersManager.waterSettings.canLog(container.millilitres))
+
+            // Undo takes the place of the second button, where the tab bar does not cover it.
+            if showUndoBanner {
+                undoRow
+                    .transition(.opacity)
+            } else if container.style != .glass {
+                // For the glass in between, without changing the bottle.
+                Button {
+                    log { remindersManager.logGlass() }
+                } label: {
+                    Label(isEnglish ? "Just a glass · 250 ml" : "Sadece bir bardak · 250 ml", systemImage: "plus")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .auraButtonLabel(horizontal: 16, minHeight: AuraLayout.minTap)
+                        .background(Color.white.opacity(0.16), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(AuraPressStyle())
+                .disabled(!remindersManager.waterSettings.canLog(WaterContainer.glassMillilitres))
+                .transition(.opacity)
+            }
+        }
     }
 
     private var undoRow: some View {
@@ -335,7 +385,7 @@ struct WaterReminderSection: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            Button(action: undoLastGlass) {
+            Button(action: undoLastLog) {
                 Label(isEnglish ? "Undo" : "Geri al", systemImage: "arrow.uturn.backward")
                     .font(.footnote.weight(.bold))
                     .foregroundStyle(.white)
@@ -358,15 +408,15 @@ struct WaterReminderSection: View {
         }
     }
 
-    private func logGlass() {
+    private func log(_ action: () -> Void) {
         AuraHaptics.success()
 
-        // First, so that undo cannot bring yesterday's glasses back.
-        remindersManager.resetGlassesIfNewDay()
+        // First, so that undo cannot bring yesterday's water back.
+        remindersManager.resetWaterIfNewDay()
         let before = remindersManager.current
 
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-            remindersManager.logGlass()
+            action()
             showUndoBanner = true
         }
         lastLog = (before, remindersManager.current)
@@ -384,12 +434,12 @@ struct WaterReminderSection: View {
         }
     }
 
-    private func undoLastGlass() {
+    private func undoLastLog() {
         guard let lastLog else { return }
         AuraHaptics.tap()
 
         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-            remindersManager.undoGlass(before: lastLog.before, after: lastLog.after)
+            remindersManager.undoWater(before: lastLog.before, after: lastLog.after)
             showUndoBanner = false
         }
         undoDismissTask?.cancel()
@@ -581,13 +631,11 @@ struct WaterReminderSection: View {
         }
     }
 
-    /// One glass is a quarter of a litre, so the goal reads both ways.
+    /// In litres and in what the listener drinks from.
     private var goalSummary: String {
         let amount = litres(draftSettings.dailyGoalLiters, minimumFractionDigits: 1)
-        let glasses = draftSettings.dailyGoalGlasses
-        return isEnglish
-            ? "\(amount) litres · \(glasses) glasses"
-            : "\(amount) litre · \(glasses) bardak"
+        let count = container.counted(container.count(for: goalMillilitres), isEnglish: isEnglish)
+        return isEnglish ? "\(amount) litres · \(count)" : "\(amount) litre · \(count)"
     }
 
     private var motivationStatus: some View {

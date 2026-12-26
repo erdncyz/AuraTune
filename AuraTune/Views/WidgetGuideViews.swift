@@ -74,8 +74,8 @@ struct WidgetPromoCard: View {
         switch kind {
         case .water:
             return isEnglish
-                ? "Add a glass from your Home or Lock Screen, without opening the app."
-                : "Ana ekrandan ya da kilit ekranından, uygulamayı açmadan bardak ekle."
+                ? "Add your bottle from your Home or Lock Screen, without opening the app."
+                : "Ana ekrandan ya da kilit ekranından, uygulamayı açmadan şişeni ekle."
         case .daily:
             return isEnglish
                 ? "Every day's song, with its cover, on your Home and Lock Screen."
@@ -272,16 +272,12 @@ private struct WidgetPreview: View {
     }
 
     private func water(at date: Date) -> WaterWidgetValues {
-        let settings = remindersManager.waterSettings
-        let state = WaterWidgetState(
+        let state = WidgetPublisher.waterState(
+            remindersManager.waterSettings,
             isEnglish: isEnglish,
-            goalGlasses: settings.dailyGoalGlasses,
-            maximumGlasses: settings.maximumGlasses,
-            glasses: settings.glassesToday,
-            day: settings.lastLogDate,
             reminderMinutes: remindersManager.scheduledWaterMinutes
         )
-        return WaterWidgetValues(state: state, log: WidgetGlassLog(), date: date)
+        return WaterWidgetValues(state: state, log: WidgetWaterLog(), date: date)
     }
 
     private func song(at date: Date) -> DailyWidgetState.Song {

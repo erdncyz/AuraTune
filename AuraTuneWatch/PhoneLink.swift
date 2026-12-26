@@ -13,12 +13,23 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
 
     var glassesToday: Int { Calendar.current.isDateInToday(state.day) ? state.glasses : 0 }
 
+    /// Nil when glasses are counted. A new day starts empty before the iPhone says so.
+    var bottleToday: WatchState.Bottle? {
+        guard var bottle = state.bottle else { return nil }
+        if !Calendar.current.isDateInToday(state.day) { bottle.drunk = 0 }
+        return bottle
+    }
+
     private override init() {
         super.init()
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "AuraWatchPreview") {
             state = WatchState(
-                isSignedIn: true, glasses: 3, goal: 8, day: Date(),
+                isSignedIn: true, glasses: 6, goal: 8, day: Date(),
+                bottle: UserDefaults.standard.bool(forKey: "AuraWatchPreviewGlass") ? nil : .init(
+                    amount: "750 ml", logTitle: "Mataramı bitirdim · 750 ml",
+                    millilitres: 750, drunk: 1500, goal: 2000, maximum: 3500
+                ),
                 song: .init(title: "Clocks", artist: "Coldplay"),
                 friends: [
                     .init(id: "1", name: "Ada Kaya", emoji: "🎧", glasses: 5, goal: 8, latestLike: "Gülpembe · Barış Manço"),
@@ -36,12 +47,18 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
 
     func send(_ kind: WatchCommand.Kind, to friend: String? = nil) {
         guard !isBusy else { return }
-        let command = WatchCoding.pack(WatchCommand(kind: kind, friend: friend))
+        let bottle = kind == .logGlass ? bottleToday : nil
+        let command = WatchCoding.pack(WatchCommand(kind: kind, friend: friend, millilitres: bottle?.millilitres))
         let session = WCSession.default
         if kind == .logGlass {
             // Counted at once, and delivered later if the iPhone is away.
             if !Calendar.current.isDateInToday(state.day) { state.glasses = 0; state.day = Date() }
-            state.glasses += 1
+            if var bottle {
+                bottle.drunk += bottle.millilitres
+                state.bottle = bottle
+            } else {
+                state.glasses += 1
+            }
             guard session.isReachable else {
                 session.transferUserInfo(command)
                 WKInterfaceDevice.current().play(.success)

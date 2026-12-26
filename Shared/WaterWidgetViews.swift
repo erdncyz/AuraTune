@@ -79,39 +79,49 @@ struct WaterWidgetArt: View {
 
 struct WaterWidgetValues {
     var state: WaterWidgetState
-    var glasses: Int
+    var millilitres: Int
+    var canAdd: Bool
     var date: Date
 
-    init(state: WaterWidgetState, log: WidgetGlassLog, date: Date) {
+    init(state: WaterWidgetState, log: WidgetWaterLog, date: Date) {
         self.state = state
         self.date = date
-        glasses = state.glasses(on: date, log: log)
+        millilitres = state.millilitres(on: date, log: log)
+        canAdd = state.canAdd(on: date, log: log)
     }
 
     var isEnglish: Bool { state.isEnglish }
-    var goal: Int { max(1, state.goalGlasses) }
-    var progress: Double { min(Double(glasses) / Double(goal), 1) }
-    var isDone: Bool { glasses >= goal }
-    var canAdd: Bool { glasses < state.maximumGlasses }
+    var container: WaterContainer { state.container }
+    var goal: Int { max(1, state.goalMillilitres) }
+    var progress: Double { min(Double(millilitres) / Double(goal), 1) }
+    var isDone: Bool { millilitres >= goal }
     private var locale: Locale { Locale(identifier: isEnglish ? "en_US" : "tr_TR") }
 
-    func litres(_ glasses: Int) -> String {
-        (Double(glasses) * 0.25).formatted(.number.precision(.fractionLength(0...2)).locale(locale))
+    func litres(_ millilitres: Int) -> String {
+        WaterContainer.litres(millilitres, isEnglish: isEnglish)
     }
 
     var title: String { isEnglish ? "Water" : "Su" }
-    var countText: String { isEnglish ? "\(glasses) of \(goal) glasses" : "\(glasses) / \(goal) bardak" }
+    /// Whole glasses for the classic glass, litres for a bottle.
+    var countText: String {
+        guard container.isPlainGlass else { return "\(litres(millilitres)) / \(litres(goal)) L" }
+        let glasses = millilitres / container.millilitres
+        let all = container.count(for: goal)
+        return isEnglish ? "\(glasses) of \(all) glasses" : "\(glasses) / \(all) bardak"
+    }
     var statusText: String {
         if isDone { return isEnglish ? "Goal reached" : "Hedef tamam" }
-        let left = goal - glasses
-        return isEnglish ? "\(left) \(left == 1 ? "glass" : "glasses") to go" : "\(left) bardak kaldı"
+        let left = container.counted(container.count(for: goal - millilitres), isEnglish: isEnglish)
+        return isEnglish ? "\(left) to go" : "\(left) kaldı"
     }
     var nextText: String? {
         guard !isDone, let next = state.nextReminder(after: date) else { return nil }
         let time = next.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale))
         return isEnglish ? "Next \(time)" : "Sıradaki \(time)"
     }
-    var addTitle: String { isEnglish ? "Add a glass" : "Bardak ekle" }
+    /// What one tap adds: "750 ml".
+    var addTitle: String { container.amountText(isEnglish: isEnglish) }
+    var addLabel: String { isEnglish ? "Add \(addTitle)" : "\(addTitle) ekle" }
 }
 
 /// `add` wraps the button's face: a real button on the widget, nothing in a preview.
@@ -120,21 +130,28 @@ struct WaterWidgetSmall<Add: View>: View {
     @ViewBuilder let add: (WaterAddFace) -> Add
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            WaterWidgetHeading(values: values)
-            Spacer(minLength: 4)
-            WaterWidgetFigure(values: values, size: 40)
-            HStack(alignment: .bottom, spacing: 6) {
-                Text(values.isDone ? values.statusText : values.countText)
+        HStack(alignment: .bottom, spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
+                WaterWidgetHeading(values: values)
+                Spacer(minLength: 4)
+                WaterWidgetFigure(values: values, size: 36, isStacked: true)
+                Text(values.statusText)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.88))
                     .lineLimit(2)
                     .minimumScaleFactor(0.8)
-                Spacer(minLength: 0)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(spacing: 8) {
+                WaterContainerArt(style: values.container.style, level: values.progress)
+                    .frame(maxWidth: 46, maxHeight: .infinity)
                 add(WaterAddFace(values: values, showsTitle: false))
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -151,7 +168,7 @@ struct WaterWidgetMedium<Add: View>: View {
                 Text(values.statusText)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
-                Text(values.nextText ?? values.countText)
+                Text(values.nextText ?? values.container.style.name(isEnglish: values.isEnglish))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.white.opacity(0.78))
             }
@@ -160,36 +177,13 @@ struct WaterWidgetMedium<Add: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             VStack(spacing: 10) {
-                drops
-                    .frame(maxHeight: .infinity)
+                WaterContainerRow(container: values.container, millilitres: values.millilitres, goal: values.goal)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 add(WaterAddFace(values: values, showsTitle: true))
             }
             .frame(maxWidth: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    /// One drop for every glass of the goal, up to 18.
-    private var drops: some View {
-        let columns = values.goal <= 8 ? 4 : 6
-        let size: CGFloat = values.goal <= 8 ? 24 : 17
-        let rows = Int((Double(values.goal) / Double(columns)).rounded(.up))
-
-        return VStack(spacing: 6) {
-            ForEach(0..<rows, id: \.self) { row in
-                HStack(spacing: 5) {
-                    ForEach(0..<columns, id: \.self) { column in
-                        let index = row * columns + column
-                        Image(systemName: index < values.glasses ? "drop.fill" : "drop")
-                            .font(.system(size: size, weight: .medium))
-                            .foregroundStyle(index < values.glasses ? Color(rgb: 0xB9F3FA) : .white.opacity(0.45))
-                            .frame(maxWidth: .infinity)
-                            .opacity(index < values.goal ? 1 : 0)
-                    }
-                }
-            }
-        }
-        .accessibilityHidden(true)
     }
 }
 
@@ -206,10 +200,15 @@ struct WaterWidgetHeading: View {
 struct WaterWidgetFigure: View {
     let values: WaterWidgetValues
     let size: CGFloat
+    var isStacked = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 3) {
-            Text(values.litres(values.glasses))
+        let layout = isStacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: -2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 3))
+
+        layout {
+            Text(values.litres(values.millilitres))
                 .font(.system(size: size, weight: .bold, design: .rounded).monospacedDigit())
                 .contentTransition(.numericText())
             Text(verbatim: "/ \(values.litres(values.goal)) L")
@@ -220,7 +219,7 @@ struct WaterWidgetFigure: View {
         .lineLimit(1)
         .minimumScaleFactor(0.6)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(values.litres(values.glasses)) / \(values.litres(values.goal)) L")
+        .accessibilityLabel("\(values.litres(values.millilitres)) / \(values.litres(values.goal)) L")
     }
 }
 
@@ -246,6 +245,6 @@ struct WaterAddFace: View {
         .foregroundStyle(Color(rgb: 0x0B3A5C))
         .background(.white, in: Capsule())
         .opacity(values.canAdd ? 1 : 0.5)
-        .accessibilityLabel(values.addTitle)
+        .accessibilityLabel(values.addLabel)
     }
 }

@@ -122,8 +122,11 @@ class NotificationManager: NSObject, ObservableObject {
         }
     }
 
-    private func registerNotificationCategories() {
+    func registerNotificationCategories() {
         let isEnglish = LanguageManager.shared.currentLanguage == "en"
+        // From the widget's file: `RemindersManager` may be starting up right now, and
+        // it starts this one.
+        let container = WidgetStore.water?.container ?? WaterContainer()
 
         let dailyMusicCategory = UNNotificationCategory(
             identifier: NotificationCategory.dailyMusic,
@@ -141,7 +144,7 @@ class NotificationManager: NSObject, ObservableObject {
 
         let drankAction = UNNotificationAction(
             identifier: WaterAction.drank,
-            title: isEnglish ? "I Drank" : "İçtim",
+            title: container.answerTitle(isEnglish: isEnglish),
             options: [],
             icon: UNNotificationActionIcon(systemImageName: "drop.fill")
         )
@@ -189,7 +192,7 @@ class NotificationManager: NSObject, ObservableObject {
             dailyMusicCategory,
             waterCategory,
             medicineCategory
-        ] + SocialManager.notificationCategories(isEnglish: isEnglish)))
+        ] + SocialManager.notificationCategories(isEnglish: isEnglish, container: container)))
     }
 
     /// "☀️ Günaydın Deniz, şarkın hazır"
@@ -1212,7 +1215,7 @@ class NotificationManager: NSObject, ObservableObject {
         cancelWaterSnooze()
     }
 
-    /// A glass was logged, so the postponed reminder has nothing left to say.
+    /// Water was logged, so the postponed reminder has nothing left to say.
     func cancelWaterSnooze() {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [waterSnoozeIdentifier])
@@ -1320,7 +1323,7 @@ extension NotificationManager: UNUserNotificationCenterDelegate {
         if categoryID == NotificationCategory.water {
             Task { @MainActor in
                 if actionID == WaterAction.drank {
-                    RemindersManager.shared.logGlass()
+                    RemindersManager.shared.logContainer()
                 } else if actionID == WaterAction.snooze {
                     await self.snoozeWaterReminder(title: content.title, body: content.body)
                 }
@@ -1357,7 +1360,7 @@ extension NotificationManager: UNUserNotificationCenterDelegate {
     }
 
     func handleForegroundWaterDrunk() {
-        RemindersManager.shared.logGlass()
+        RemindersManager.shared.logContainer()
         foregroundPrompt = nil
     }
 
